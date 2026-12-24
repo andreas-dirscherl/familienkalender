@@ -1,1 +1,34 @@
-# familienkalender
+# Familienkalender
+
+Erstelle Jahres- und Geburtstagskalender aus einer selbst gehosteten Immich-Mediathek. Die App verbindet sich serverseitig mit Immich und speichert Einstellungen und Gruppenzuordnungen lokal.
+
+## Installation mit Docker / Unraid
+
+Repository auf dem Server bereitstellen, `.env.example` nach `.env` kopieren und `APPDATA_PATH` auf ein persistentes Verzeichnis setzen, z. B. `/mnt/user/appdata/familienkalender`. `PORT` bestimmt den Host-Port (Standard: 3000). Das Verzeichnis muss für die Container-UID/GID `1000:1000` beschreibbar sein. Dann:
+
+```sh
+docker compose up -d --build
+```
+
+Die App unter `http://SERVER-IP:3000` öffnen. Das Volume wird nach `/app/data` eingebunden; ein Backup dieses Verzeichnisses sichert die Konfiguration. Der Immich-Server muss vom Container aus erreichbar sein. Bei getrennten Compose-Projekten kann dazu eine im Docker-Netz erreichbare Adresse erforderlich sein; `localhost` bezeichnet innerhalb des Containers nicht den Unraid-Host.
+
+Beim ersten Start Immich-URL und API-Key eingeben. Der Schlüssel benötigt `person.read`, `album.read`, `asset.read`, `asset.view` und `asset.download`. Personen und deren Geburtsdaten werden in Immich gepflegt. Gruppen und optional gewählte Alben werden in der App gespeichert.
+
+Die App hat keine eigene Anmeldung. Nur in einem vertrauenswürdigen Netzwerk betreiben oder durch einen authentifizierenden Reverse-Proxy schützen. Der API-Key wird lokal in `/app/data` gespeichert; Zugriff auf dieses Verzeichnis und Backups entsprechend einschränken.
+
+## Kalender erstellen
+
+Personen gruppieren, gegebenenfalls Alben auswählen und Jahr, Format, Ausrichtung, Anzahl Fotos und Deckblatt einstellen. Fotos mit Geburtstagskind und Familienmitglied werden bevorzugt; wenn keine gefunden werden, folgen Einzelfotos bzw. ausgewählte Alben. Im Vorschaufenster lassen sich Fotos austauschen und Bildausschnitte verschieben.
+
+„Drucken / PDF speichern“ öffnet den Druckdialog. Dort **Als PDF speichern**, das gewählte Papierformat und die gewählte Ausrichtung sowie **100 % / tatsächliche Größe** einstellen. Browser-Kopf- und Fußzeilen deaktivieren. Die App nutzt Originalbilder und randlose `@page`-Regeln; bei im Browser nicht darstellbaren Originalformaten wird das Immich-Vorschaubild verwendet. Die erreichbare Druckauflösung hängt von den Bildern und den Druckeinstellungen ab.
+
+## Entwicklung
+
+Node.js 24 vorausgesetzt:
+
+```sh
+cd server && npm ci && DATA_DIR=../data npm start
+cd client && npm ci && npm run dev
+```
+
+Der Vite-Entwicklungsserver leitet `/api` an Port 3000 weiter. Frontend-Prüfungen: `cd client && npm test && npm run lint && npm run build`. Backend-Prüfungen: `cd server && npm test`.
