@@ -100,6 +100,7 @@ export default function App() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [loadingLists, setLoadingLists] = useState(false)
   const [printing, setPrinting] = useState(false)
   const [generated, setGenerated] = useState(false)
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'light')
@@ -113,14 +114,18 @@ export default function App() {
   const [editing, setEditing] = useState(null)
 
   async function loadData() {
-    const [persons, albumList] = await Promise.all([api('/people'), api('/albums')])
-    setPeople(persons)
-    setAlbums(albumList)
+    setLoadingLists(true)
+    const report = (err) => setError(err.message)
+    await Promise.all([
+      api('/people').then(setPeople).catch(report),
+      api('/albums').then(setAlbums).catch(report),
+    ])
+    setLoadingLists(false)
   }
   useEffect(() => {
     api('/config').then((value) => {
       setConfig(value)
-      if (value.configured) loadData().catch((err) => setError(err.message))
+      if (value.configured) loadData()
     }).catch((err) => setError(err.message))
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
@@ -183,8 +188,8 @@ export default function App() {
       <AnimatePresence mode="wait"><motion.section key={step} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
         {step === 0 && <div className="hero"><span className="eyebrow">MOMENTE, DIE BLEIBEN</span><h1>Ein Jahr voller<br /><em>Erinnerungen.</em></h1><p>Gestalte einen persönlichen Kalender mit deinen Lieblingsmenschen und Fotos – direkt aus deiner Immich-Mediathek.</p><button className="primary large" onClick={() => setStep(1)}>Kalender gestalten <span>→</span></button><div className="hero-notes"><span>✦ Persönlich</span><span>◷ Für jedes Jahr</span><span>⌂ Selbst gehostet</span></div></div>}
         {step === 1 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 01</span><h1>Deine Menschen</h1><p>Ordne Personen einer Gruppe zu und wähle auf Wunsch Alben als Fotoquelle.</p></div></div>
-          <div className="card"><h2>Personen <span className="count">{people.length}</span></h2><p>Geburtstage und Profilbilder werden aus Immich übernommen.</p><div className="people-list">{people.map((person) => <div className="person-row" key={person.id}><img className="avatar" src={`/api/people/${encodeURIComponent(person.id)}/thumbnail`} alt="" /><div className="person-info"><strong>{person.name || 'Ohne Namen'}</strong><small>{person.birthDate ? person.birthDate.slice(0, 10).split('-').reverse().join('.') : 'Kein Geburtstag in Immich'}</small></div><select disabled={saving} aria-label={`Gruppe für ${person.name || 'Person'}`} value={config?.groups?.[person.id] || 'Sonstige'} onChange={(event) => savePreferences({ ...config, groups: { ...config.groups, [person.id]: event.target.value } })}>{GROUPS.map((group) => <option key={group}>{group}</option>)}</select></div>)}{!people.length && <p>Keine Personen gefunden.</p>}</div></div>
-          <div className="card"><h2>Alben <span className="optional">optional</span></h2><p>Nur Fotos aus ausgewählten Alben verwenden. Ohne Auswahl werden alle passenden Fotos durchsucht.</p><div className="album-list">{albums.map((album) => <label className="album-option" key={album.id}><input type="checkbox" disabled={saving} checked={(config?.albumIds || []).includes(album.id)} onChange={(event) => savePreferences({ ...config, albumIds: event.target.checked ? [...(config.albumIds || []), album.id] : config.albumIds.filter((id) => id !== album.id) })} />{album.albumName}</label>)}{!albums.length && <span>Keine Alben gefunden.</span>}</div></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" disabled={saving} onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
+          <div className="card"><h2>Personen <span className="count">{people.length}</span></h2><p>Geburtstage und Profilbilder werden aus Immich übernommen.</p><div className="people-list">{people.map((person) => <div className="person-row" key={person.id}><img className="avatar" src={`/api/people/${encodeURIComponent(person.id)}/thumbnail`} alt="" /><div className="person-info"><strong>{person.name || 'Ohne Namen'}</strong><small>{person.birthDate ? person.birthDate.slice(0, 10).split('-').reverse().join('.') : 'Kein Geburtstag in Immich'}</small></div><select disabled={saving} aria-label={`Gruppe für ${person.name || 'Person'}`} value={config?.groups?.[person.id] || 'Sonstige'} onChange={(event) => savePreferences({ ...config, groups: { ...config.groups, [person.id]: event.target.value } })}>{GROUPS.map((group) => <option key={group}>{group}</option>)}</select></div>)}{!people.length && <p>{loadingLists ? 'Personen werden aus Immich geladen …' : 'Keine Personen gefunden.'}</p>}</div></div>
+          <div className="card"><h2>Alben <span className="optional">optional</span></h2><p>Nur Fotos aus ausgewählten Alben verwenden. Ohne Auswahl werden alle passenden Fotos durchsucht.</p><div className="album-list">{albums.map((album) => <label className="album-option" key={album.id}><input type="checkbox" disabled={saving} checked={(config?.albumIds || []).includes(album.id)} onChange={(event) => savePreferences({ ...config, albumIds: event.target.checked ? [...(config.albumIds || []), album.id] : config.albumIds.filter((id) => id !== album.id) })} />{album.albumName}</label>)}{!albums.length && <span>{loadingLists ? 'Alben werden geladen …' : 'Keine Alben gefunden.'}</span>}</div></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" disabled={saving} onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
         {step === 2 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 02</span><h1>Dein Kalender</h1><p>Wähle das passende Format für deine Erinnerungen.</p></div></div><div className="card options-grid">
           <label>Kalenderjahr<input type="number" min="1900" max="9999" value={options.year} onChange={(event) => { setOptions({ ...options, year: Number(event.target.value) }); setGenerated(false) }} /></label>
           <label>Papierformat<select value={options.format} onChange={(event) => { setOptions({ ...options, format: event.target.value }); setGenerated(false) }}><option>A4</option><option>A5</option></select></label>
@@ -200,6 +205,6 @@ export default function App() {
       </motion.section></AnimatePresence>
     </main>
     <div className="print-only"><style>{`@page { size: ${options.format} ${options.orientation}; margin: 0; } @media print { .calendar-page { width: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 210 : 297) : (options.orientation === 'portrait' ? 148 : 210)}mm; height: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 297 : 210) : (options.orientation === 'portrait' ? 210 : 148)}mm; } }`}</style>{options.cover && <CalendarPage cover month={0} options={options} people={people} photos={selected.find((items) => items.length) || []} positions={positions[selected.findIndex((items) => items.length)]} />}{MONTHS.map((_, index) => <CalendarPage key={index} month={index} options={options} people={people} photos={selected[index]} positions={positions[index]} />)}</div>
-    {config && (!config.configured || settings) && <Settings config={config} onboarding={!config.configured} onClose={() => setSettings(false)} onSaved={async (value) => { setConfig(value); setSettings(false); setGenerated(false); setStep(0); try { await loadData() } catch (err) { setError(err.message) } }} />}
+    {config && (!config.configured || settings) && <Settings config={config} onboarding={!config.configured} onClose={() => setSettings(false)} onSaved={async (value) => { setConfig(value); setSettings(false); setGenerated(false); setStep(0); loadData() }} />}
   </div>
 }

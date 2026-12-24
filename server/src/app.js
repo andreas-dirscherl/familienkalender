@@ -57,7 +57,7 @@ function resolveKey(current, serverUrl, apiKey) {
 }
 
 function validateGroups(groups) {
-  if (!groups || typeof groups !== 'object' || Array.isArray(groups) || Object.keys(groups).length > 100 ||
+  if (!groups || typeof groups !== 'object' || Array.isArray(groups) || Object.keys(groups).length > 1000 ||
       Object.entries(groups).some(([id, name]) => !UUID.test(id) || typeof name !== 'string' || name.length > 100)) {
     throw new HttpError(400, 'Invalid groups');
   }
@@ -144,8 +144,9 @@ function requireId(id) {
   return id.toLowerCase();
 }
 
-export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, peopleCacheMs = 300000 } = {}) {
   const app = express();
+  let peopleCache = null;
   const store = createStore(dataDir);
   const clients = new Map();
   app.disable('x-powered-by');
@@ -198,8 +199,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     res.json({ success: true });
   });
 
-  app.get('/api/people', async (_req, res) => {
-    const config = await store.read();
+  async function fetchPeople(config) {
     const people = new Map();
     for (let page = 1; page <= 1000; page++) {
       const data = await jsonRequest(config, `/people?size=1000&page=${page}&withHidden=true`);
@@ -217,10 +217,24 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
       const hasNext = data.hasNextPage ?? (total !== null
         ? people.size < total
         : data.people.length >= 1000);
-      if (!hasNext) return res.json([...people.values()]);
+      if (!hasNext) {
+        // Immich lists every detected face cluster; only named people are useful here.
+        return [...people.values()].filter(person => typeof person.name === 'string' && person.name.trim())
+          .map(({ id, name, birthDate }) => ({ id, name, birthDate: birthDate ?? null }));
+      }
       if (people.size === previousSize) throw new HttpError(502, 'Invalid pagination from Immich');
     }
     throw new HttpError(502, 'Immich people exceeded pagination limit');
+  }
+  app.get('/api/people', async (_req, res) => {
+    const config = await store.read();
+    const key = `${config.serverUrl}\n${config.apiKey}`;
+    if (!peopleCache || peopleCache.key !== key || Date.now() - peopleCache.at >= peopleCacheMs) {
+      const entry = { key, at: Date.now(), promise: fetchPeople(config) };
+      peopleCache = entry;
+      entry.promise.catch(() => { if (peopleCache === entry) peopleCache = null; });
+    }
+    res.json(await peopleCache.promise);
   });
   app.get('/api/albums', async (_req, res) => {
     const data = await jsonRequest(await store.read(), '/albums');
