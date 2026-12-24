@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises';
 const localDist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDS = 100;
+const GROUPS = ['Familie', 'Weitere Familie', 'Sonstige'];
 const EMPTY_CONFIG = { serverUrl: '', apiKey: '', groups: {}, albumIds: [] };
 
 class HttpError extends Error {
@@ -58,7 +59,7 @@ function resolveKey(current, serverUrl, apiKey) {
 
 function validateGroups(groups) {
   if (!groups || typeof groups !== 'object' || Array.isArray(groups) || Object.keys(groups).length > 1000 ||
-      Object.entries(groups).some(([id, name]) => !UUID.test(id) || typeof name !== 'string' || name.length > 100)) {
+      Object.entries(groups).some(([id, name]) => !UUID.test(id) || !GROUPS.includes(name))) {
     throw new HttpError(400, 'Invalid groups');
   }
   return groups;
@@ -201,21 +202,24 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
 
   async function fetchPeople(config) {
     const people = new Map();
+    const allIds = new Set();
     for (let page = 1; page <= 1000; page++) {
       const data = await jsonRequest(config, `/people?size=1000&page=${page}&withHidden=true`);
       if (!Array.isArray(data?.people) ||
           (data.hasNextPage != null && typeof data.hasNextPage !== 'boolean')) {
         throw new HttpError(502, 'Invalid response from Immich');
       }
-      const previousSize = people.size;
+      const previousIds = allIds.size;
       let named = 0;
       let seen = 0;
       for (const person of data.people) {
         if (!person || typeof person.id !== 'string') throw new HttpError(502, 'Invalid response from Immich');
         seen++;
+        allIds.add(person.id);
         if (typeof person.name !== 'string' || !person.name.trim()) continue;
         named++;
-        people.set(person.id, { id: person.id, name: person.name, birthDate: person.birthDate ?? null });
+        if (typeof person.birthDate !== 'string' || !person.birthDate) continue;
+        people.set(person.id, { id: person.id, name: person.name, birthDate: person.birthDate });
         if (people.size > 50000) throw new HttpError(502, 'Immich people exceeded result limit');
       }
       // Immich lists named people first and then thousands of unnamed face clusters. Those are not
@@ -226,7 +230,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
         ? (page - 1) * 1000 + seen < total
         : data.people.length >= 1000);
       if (!hasNext) return [...people.values()];
-      if (people.size === previousSize && named) throw new HttpError(502, 'Invalid pagination from Immich');
+      if (allIds.size === previousIds) throw new HttpError(502, 'Invalid pagination from Immich');
     }
     throw new HttpError(502, 'Immich people exceeded pagination limit');
   }

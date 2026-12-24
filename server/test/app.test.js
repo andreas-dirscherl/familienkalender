@@ -35,15 +35,15 @@ test('calendar API', async t => {
       res.setHeader('content-type', 'application/json');
       const page = Number(new URL(req.url, 'http://example.test').searchParams.get('page') || 1);
       if (peopleMode === 'paginated') {
-        res.end(JSON.stringify({ people: [page === 1 ? { id: p1, name: 'One', birthDate: '1990-01-02', thumbnailPath: '/x' } : { id: p2, name: 'Two' }, { id: p1.replace(/a/g, 'c'), name: '' }], hasNextPage: page === 1 }));
+        res.end(JSON.stringify({ people: [page === 1 ? { id: p1, name: 'One', birthDate: '1990-01-02', thumbnailPath: '/x' } : { id: p2, name: 'Two', birthDate: '1991-03-04' }, { id: p1.replace(/a/g, 'c'), name: 'No birthday' }, { id: p1.replace(/a/g, 'd'), name: '', birthDate: '1980-01-01' }], hasNextPage: page === 1 }));
       } else if (peopleMode === 'legacy') {
-        res.end(JSON.stringify({ people: [{ id: page === 1 ? p1 : p2, name: page === 1 ? 'One' : 'Two' }], total: 2, hidden: 1 }));
+        res.end(JSON.stringify({ people: [{ id: page === 1 ? p1 : p2, name: page === 1 ? 'One' : 'Two', birthDate: page === 1 ? '1990-01-02' : '1991-03-04' }], total: 2, hidden: 1 }));
       } else if (peopleMode === 'unnamed-tail') {
-        res.end(JSON.stringify({ people: page === 1 ? [{ id: p1, name: 'One' }] : [{ id: p2, name: '' }], hasNextPage: true }));
+        res.end(JSON.stringify({ people: page === 1 ? [{ id: p1, name: 'One', birthDate: '1990-01-02' }] : [{ id: p2, name: '', birthDate: '1991-03-04' }], hasNextPage: true }));
       } else if (peopleMode === 'repeated') {
-        res.end(JSON.stringify({ people: [{ id: p1, name: 'One' }], hasNextPage: true }));
+        res.end(JSON.stringify({ people: [{ id: p1, name: 'One', birthDate: '1990-01-02' }], hasNextPage: true }));
       } else {
-        res.end(JSON.stringify({ people: [{ id: p1, name: 'Family' }] }));
+        res.end(JSON.stringify({ people: [{ id: p1, name: 'Family', birthDate: '1990-01-02' }] }));
       }
     } else if (req.url === '/api/albums') {
       res.setHeader('content-type', 'application/json');
@@ -87,10 +87,14 @@ test('calendar API', async t => {
 
   await t.test('people pagination supports current and older responses and rejects loops', async () => {
     peopleMode = 'paginated';
-    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'One', birthDate: '1990-01-02' }, { id: p2, name: 'Two', birthDate: null }]);
+    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'One', birthDate: '1990-01-02' }, { id: p2, name: 'Two', birthDate: '1991-03-04' }]);
     assert.ok(calls.filter(c => c.url.startsWith('/api/people?')).every(c => new URL(c.url, 'http://example.test').searchParams.get('withHidden') === 'true'));
     peopleMode = 'legacy';
-    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'One', birthDate: null }, { id: p2, name: 'Two', birthDate: null }]);
+    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'One', birthDate: '1990-01-02' }, { id: p2, name: 'Two', birthDate: '1991-03-04' }]);
+    peopleMode = 'unnamed-tail';
+    const before = calls.length;
+    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'One', birthDate: '1990-01-02' }]);
+    assert.equal(calls.slice(before).filter(c => c.url.startsWith('/api/people?')).length, 2);
     peopleMode = 'repeated';
     assert.equal((await call('/api/people')).status, 502);
     peopleMode = 'default';
@@ -117,7 +121,7 @@ test('calendar API', async t => {
     assert.deepEqual(await (await call('/api/test', 'POST', { serverUrl: remoteUrl, apiKey: '' })).json(), { success: true });
     assert.equal(calls.at(-1).key, 'secret-key');
     assert.equal((await call('/api/test', 'POST', { serverUrl: remoteUrl, apiKey: 'invalid-key' })).status, 502);
-    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'Family', birthDate: null }]);
+    assert.deepEqual(await (await call('/api/people')).json(), [{ id: p1, name: 'Family', birthDate: '1990-01-02' }]);
     assert.deepEqual(await (await call('/api/albums')).json(), [{ id: album }]);
   });
 

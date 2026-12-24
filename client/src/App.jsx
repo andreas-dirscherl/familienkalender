@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { birthday, birthdaysFor, findMonthPhotos } from './calendar.js'
 import './App.css'
@@ -90,6 +90,58 @@ function Settings({ config, onClose, onSaved, onboarding = false }) {
   </div></div>
 }
 
+function formatBirthDate(value) {
+  return value.slice(0, 10).split('-').reverse().join('.')
+}
+
+function PeopleBoard({ people, groups, loading, saving, onAssign }) {
+  const [search, setSearch] = useState('')
+  const [dragId, setDragId] = useState(null)
+  const [over, setOver] = useState(null)
+  const sorted = useMemo(() => [...people].sort((a, b) => a.name.localeCompare(b.name, 'de')), [people])
+  const term = search.trim().toLocaleLowerCase('de')
+  const lists = useMemo(() => {
+    const result = { pool: [], ...Object.fromEntries(GROUPS.map((group) => [group, []])) }
+    for (const person of sorted) {
+      const group = GROUPS.includes(groups[person.id]) ? groups[person.id] : 'pool'
+      if (group !== 'pool' || !term || person.name.toLocaleLowerCase('de').includes(term)) result[group].push(person)
+    }
+    return result
+  }, [sorted, groups, term])
+  const poolTotal = sorted.filter((person) => !GROUPS.includes(groups[person.id])).length
+
+  function zone(key, title, hint) {
+    const target = key === 'pool' ? null : key
+    const items = lists[key]
+    return <section key={key} className={`drop-zone ${key === 'pool' ? 'pool' : ''} ${over === key ? 'over' : ''}`} aria-label={title}
+      onDragOver={(event) => { if (dragId) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(key) } }}
+      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(null) }}
+      onDrop={(event) => { event.preventDefault(); setOver(null); if (dragId) onAssign(dragId, target); setDragId(null) }}>
+      <h3>{title} <span className="count">{key === 'pool' && term ? `${items.length} von ${poolTotal}` : items.length}</span></h3>
+      {key === 'pool' && <input type="search" className="people-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Person suchen …" aria-label="Person suchen" />}
+      <div className="zone-items">
+        {items.map((person) => <div className={`person-chip ${dragId === person.id ? 'dragging' : ''}`} key={person.id} draggable
+          onDragStart={(event) => { event.dataTransfer.setData('text/plain', person.id); event.dataTransfer.effectAllowed = 'move'; setDragId(person.id) }}
+          onDragEnd={() => { setDragId(null); setOver(null) }}>
+          <img className="avatar" loading="lazy" src={`/api/people/${encodeURIComponent(person.id)}/thumbnail`} alt="" />
+          <div className="person-info"><strong>{person.name}</strong><small>{formatBirthDate(person.birthDate)}</small></div>
+          <select aria-label={`Gruppe für ${person.name}`} value={target || ''} onChange={(event) => onAssign(person.id, event.target.value || null)}>
+            <option value="">Zur Auswahl</option>{GROUPS.map((group) => <option key={group}>{group}</option>)}
+          </select>
+        </div>)}
+        {!items.length && <p className="zone-empty">{hint}</p>}
+      </div>
+    </section>
+  }
+
+  return <div className="card people-board">
+    <h2>Personen {saving && <span className="count">speichert …</span>}</h2>
+    <p>Es werden nur Personen mit Geburtstag in Immich angezeigt. Ziehe Personen in eine Gruppe – nur zugeordnete Personen erscheinen im Kalender. Die Zuordnung wird automatisch gespeichert.</p>
+    {zone('pool', 'Zur Auswahl', loading ? 'Personen werden aus Immich geladen …' : people.length ? 'Keine Person passt zur Suche.' : 'Keine Personen mit Geburtstag gefunden.')}
+    <div className="group-zones">{GROUPS.map((group) => zone(group, group, 'Hierher ziehen'))}</div>
+  </div>
+}
+
 export default function App() {
   const [config, setConfig] = useState(null)
   const [people, setPeople] = useState([])
@@ -101,7 +153,9 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadingLists, setLoadingLists] = useState(false)
-  const [search, setSearch] = useState('')
+  const configRef = useRef(null)
+  const saveChain = useRef(Promise.resolve())
+  const pendingSaves = useRef(0)
   const [printing, setPrinting] = useState(false)
   const [generated, setGenerated] = useState(false)
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'light')
@@ -125,26 +179,43 @@ export default function App() {
   }
   useEffect(() => {
     api('/config').then((value) => {
-      setConfig(value)
+      applyConfig(value)
       if (value.configured) loadData()
     }).catch((err) => setError(err.message))
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
   useEffect(() => { localStorage.setItem('calendarOptions', JSON.stringify(options)) }, [options])
   const family = useMemo(() => people.filter((person) => config?.groups?.[person.id] === 'Familie'), [people, config])
-  const visiblePeople = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase('de')
-    return term ? people.filter((person) => (person.name || '').toLocaleLowerCase('de').includes(term)) : people
-  }, [people, search])
+  const calendarPeople = useMemo(() => people.filter((person) => config?.groups?.[person.id]), [people, config])
 
-  async function savePreferences(next) {
+  function applyConfig(value) {
+    configRef.current = value
+    setConfig(value)
+  }
+  // Changes are applied immediately and sent to the server one after another, so quick successive drops are never lost.
+  function updateConfig(patch) {
+    const next = { ...configRef.current, ...patch }
+    applyConfig(next)
+    setGenerated(false)
     setSaving(true)
-    try {
-      const saved = await api('/config', { method: 'PUT', body: JSON.stringify(next) })
-      setConfig(saved)
-      setGenerated(false)
-      setNotice('Einstellungen gespeichert.')
-    } catch (err) { setError(err.message) } finally { setSaving(false) }
+    pendingSaves.current++
+    saveChain.current = saveChain.current
+      .then(() => api('/config', { method: 'PUT', body: JSON.stringify(next) }))
+      .catch((err) => {
+        setError(err.message)
+        return api('/config').then(applyConfig).catch(() => {})
+      })
+      .finally(() => { if (--pendingSaves.current === 0) setSaving(false) })
+  }
+  function assignPerson(personId, group) {
+    const groups = { ...configRef.current.groups }
+    if (group) groups[personId] = group
+    else delete groups[personId]
+    updateConfig({ groups })
+  }
+  function toggleAlbum(albumId, checked) {
+    const current = configRef.current.albumIds || []
+    updateConfig({ albumIds: checked ? [...current, albumId] : current.filter((id) => id !== albumId) })
   }
   async function printCalendar() {
     setPrinting(true)
@@ -158,7 +229,7 @@ export default function App() {
       const search = (personIds) => api('/assets/search', { method: 'POST', body: JSON.stringify({ personIds, albumIds: config.albumIds || [] }) })
       const results = []
       for (let m = 0; m < 12; m++) {
-        results.push(await findMonthPhotos(people, family, m, options.year, config.albumIds || [], search))
+        results.push(await findMonthPhotos(calendarPeople, family, m, options.year, config.albumIds || [], search))
       }
       setSuggestions(results)
       setSelected(results.map((items) => items.slice(0, Number(options.count))))
@@ -193,8 +264,8 @@ export default function App() {
       <AnimatePresence mode="wait"><motion.section key={step} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
         {step === 0 && <div className="hero"><span className="eyebrow">MOMENTE, DIE BLEIBEN</span><h1>Ein Jahr voller<br /><em>Erinnerungen.</em></h1><p>Gestalte einen persönlichen Kalender mit deinen Lieblingsmenschen und Fotos – direkt aus deiner Immich-Mediathek.</p><button className="primary large" onClick={() => setStep(1)}>Kalender gestalten <span>→</span></button><div className="hero-notes"><span>✦ Persönlich</span><span>◷ Für jedes Jahr</span><span>⌂ Selbst gehostet</span></div></div>}
         {step === 1 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 01</span><h1>Deine Menschen</h1><p>Ordne Personen einer Gruppe zu und wähle auf Wunsch Alben als Fotoquelle.</p></div></div>
-          <div className="card"><h2>Personen <span className="count">{search.trim() ? `${visiblePeople.length} von ${people.length}` : people.length}</span></h2><p>Geburtstage und Profilbilder werden aus Immich übernommen.</p>{people.length > 0 && <input type="search" className="people-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Person suchen …" aria-label="Person suchen" />}<div className="people-list">{visiblePeople.map((person) => <div className="person-row" key={person.id}><img className="avatar" src={`/api/people/${encodeURIComponent(person.id)}/thumbnail`} alt="" /><div className="person-info"><strong>{person.name || 'Ohne Namen'}</strong><small>{person.birthDate ? person.birthDate.slice(0, 10).split('-').reverse().join('.') : 'Kein Geburtstag in Immich'}</small></div><select disabled={saving} aria-label={`Gruppe für ${person.name || 'Person'}`} value={config?.groups?.[person.id] || 'Sonstige'} onChange={(event) => savePreferences({ ...config, groups: { ...config.groups, [person.id]: event.target.value } })}>{GROUPS.map((group) => <option key={group}>{group}</option>)}</select></div>)}{!visiblePeople.length && <p>{loadingLists ? 'Personen werden aus Immich geladen …' : people.length ? 'Keine Person passt zur Suche.' : 'Keine Personen gefunden.'}</p>}</div></div>
-          <div className="card"><h2>Alben <span className="optional">optional</span></h2><p>Nur Fotos aus ausgewählten Alben verwenden. Ohne Auswahl werden alle passenden Fotos durchsucht.</p><div className="album-list">{albums.map((album) => <label className="album-option" key={album.id}><input type="checkbox" disabled={saving} checked={(config?.albumIds || []).includes(album.id)} onChange={(event) => savePreferences({ ...config, albumIds: event.target.checked ? [...(config.albumIds || []), album.id] : config.albumIds.filter((id) => id !== album.id) })} />{album.albumName}</label>)}{!albums.length && <span>{loadingLists ? 'Alben werden geladen …' : 'Keine Alben gefunden.'}</span>}</div></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" disabled={saving} onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
+          <PeopleBoard people={people} groups={config?.groups || {}} loading={loadingLists} saving={saving} onAssign={assignPerson} />
+          <div className="card"><h2>Alben <span className="optional">optional</span></h2><p>Nur Fotos aus ausgewählten Alben verwenden. Ohne Auswahl werden alle passenden Fotos durchsucht.</p><div className="album-list">{albums.map((album) => <label className="album-option" key={album.id}><input type="checkbox" checked={(config?.albumIds || []).includes(album.id)} onChange={(event) => toggleAlbum(album.id, event.target.checked)} />{album.albumName}</label>)}{!albums.length && <span>{loadingLists ? 'Alben werden geladen …' : 'Keine Alben gefunden.'}</span>}</div></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
         {step === 2 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 02</span><h1>Dein Kalender</h1><p>Wähle das passende Format für deine Erinnerungen.</p></div></div><div className="card options-grid">
           <label>Kalenderjahr<input type="number" min="1900" max="9999" value={options.year} onChange={(event) => { setOptions({ ...options, year: Number(event.target.value) }); setGenerated(false) }} /></label>
           <label>Papierformat<select value={options.format} onChange={(event) => { setOptions({ ...options, format: event.target.value }); setGenerated(false) }}><option>A4</option><option>A5</option></select></label>
@@ -203,13 +274,13 @@ export default function App() {
           <label className="check-label"><input type="checkbox" checked={options.cover} onChange={(event) => { setOptions({ ...options, cover: event.target.checked }); setGenerated(false) }} /> Deckblatt hinzufügen</label></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? 'Fotos werden gesucht …' : 'Vorschau erstellen →'}</button></div></>}
         {step === 3 && <><div className="section-heading preview-heading"><div><span className="eyebrow">SCHRITT 03</span><h1>Deine Vorschau</h1><p>Gestalte jeden Monat und drucke anschließend deinen Kalender.</p></div><button className="primary" disabled={printing} onClick={printCalendar}>{printing ? 'Bilder werden geladen …' : '↓ Drucken / PDF speichern'}</button></div>
           <div className="preview-toolbar"><button className="secondary" onClick={() => { setMonth((month + 11) % 12); setEditing(null) }}>←</button><strong>{MONTHS[month]} {options.year}</strong><button className="secondary" onClick={() => { setMonth((month + 1) % 12); setEditing(null) }}>→</button></div>
-          <div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage month={month} options={options} people={people} photos={photos} positions={positions[month]} /></div>
+          <div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage month={month} options={options} people={calendarPeople} photos={photos} positions={positions[month]} /></div>
           <div className="card"><h2>Fotos bearbeiten</h2><p>Wähle ein Foto aus, um den Bildausschnitt anzupassen oder es auszutauschen.</p><div className="photo-editor">{photos.map((photo, index) => <div className="edit-photo" key={photo.id}><button onClick={() => setEditing(index)} aria-label={`Foto ${index + 1} bearbeiten`}><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button><button className="secondary" onClick={() => shufflePhoto(index)}>↻ Würfeln</button></div>)}{!photos.length && <p>Keine passenden Fotos gefunden. Prüfe Geburtstage und Album-Auswahl in Immich.</p>}</div>
             {selectedPhoto && <div className="edit-panel"><h3>Foto {editing + 1} anpassen</h3>{['x', 'y'].map((axis) => <label key={axis}>{axis === 'x' ? 'Horizontal' : 'Vertikal'}<input type="range" min="0" max="100" value={positions[month]?.[selectedPhoto.id]?.[axis] ?? 50} onChange={(event) => setPositions({ ...positions, [month]: { ...positions[month], [selectedPhoto.id]: { ...positions[month]?.[selectedPhoto.id], [axis]: Number(event.target.value) } } })} /></label>)}<p>Oder ein anderes Foto wählen:</p><div className="suggestions">{suggestions[month].map((photo) => <button key={photo.id} onClick={() => choosePhoto(editing, photo)} aria-label="Dieses Foto auswählen"><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button>)}</div></div>}
           </div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Kalender ändern</button><span className="hint">Im Druckdialog „Als PDF speichern“ wählen. Kopf- und Fußzeilen deaktivieren.</span></div></>}
       </motion.section></AnimatePresence>
     </main>
-    <div className="print-only"><style>{`@page { size: ${options.format} ${options.orientation}; margin: 0; } @media print { .calendar-page { width: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 210 : 297) : (options.orientation === 'portrait' ? 148 : 210)}mm; height: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 297 : 210) : (options.orientation === 'portrait' ? 210 : 148)}mm; } }`}</style>{options.cover && <CalendarPage cover month={0} options={options} people={people} photos={selected.find((items) => items.length) || []} positions={positions[selected.findIndex((items) => items.length)]} />}{MONTHS.map((_, index) => <CalendarPage key={index} month={index} options={options} people={people} photos={selected[index]} positions={positions[index]} />)}</div>
-    {config && (!config.configured || settings) && <Settings config={config} onboarding={!config.configured} onClose={() => setSettings(false)} onSaved={async (value) => { setConfig(value); setSettings(false); setGenerated(false); setStep(0); loadData() }} />}
+    <div className="print-only"><style>{`@page { size: ${options.format} ${options.orientation}; margin: 0; } @media print { .calendar-page { width: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 210 : 297) : (options.orientation === 'portrait' ? 148 : 210)}mm; height: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 297 : 210) : (options.orientation === 'portrait' ? 210 : 148)}mm; } }`}</style>{options.cover && <CalendarPage cover month={0} options={options} people={calendarPeople} photos={selected.find((items) => items.length) || []} positions={positions[selected.findIndex((items) => items.length)]} />}{MONTHS.map((_, index) => <CalendarPage key={index} month={index} options={options} people={calendarPeople} photos={selected[index]} positions={positions[index]} />)}</div>
+    {config && (!config.configured || settings) && <Settings config={config} onboarding={!config.configured} onClose={() => setSettings(false)} onSaved={async (value) => { applyConfig(value); setSettings(false); setGenerated(false); setStep(0); loadData() }} />}
   </div>
 }
