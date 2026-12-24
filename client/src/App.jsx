@@ -83,7 +83,7 @@ function Settings({ config, onClose, onSaved, onboarding = false }) {
     <div className="modal-heading"><div><span className="eyebrow">{onboarding ? 'WILLKOMMEN' : 'EINSTELLUNGEN'}</span><h2 id="settings-title">Mit Immich verbinden</h2></div>{!onboarding && <button className="icon-button" onClick={onClose} aria-label="Schließen">×</button>}</div>
     <p>Verbinde deinen Kalender mit deiner eigenen Immich-Instanz. Dein API-Key bleibt auf dem Server.</p>
     <label>Immich-Server-URL<input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="http://immich:2283" type="url" /></label>
-    <label>API-Key<input value={key} onChange={(event) => setKey(event.target.value)} type="password" autoComplete="new-password" placeholder={config.configured ? 'Unverändert lassen' : 'Dein Immich API-Key'} /></label>
+    <label>API-Key<input value={key} onChange={(event) => setKey(event.target.value)} type="password" autoComplete="new-password" placeholder={config.configured ? 'Bei neuer Server-URL erneut eingeben' : 'Dein Immich API-Key'} /></label>
     <p className="hint">Erstelle in Immich unter Konto → API-Schlüssel einen Schlüssel mit den Berechtigungen <code>person.read</code>, <code>album.read</code>, <code>asset.read</code>, <code>asset.view</code> und <code>asset.download</code>.</p>
     {status && <p className="status" role="status">{status}</p>}
     <div className="actions"><button className="secondary" disabled={busy} onClick={() => submit(false)}>Verbindung testen</button><button className="primary" disabled={busy || !url || (!config.configured && !key)} onClick={() => submit(true)}>{busy ? 'Bitte warten …' : 'Speichern & verbinden'}</button></div>

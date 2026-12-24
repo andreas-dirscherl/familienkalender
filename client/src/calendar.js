@@ -6,7 +6,8 @@ export function birthday(person) {
 export function birthdaysFor(people, month, day, year) {
   return people.filter((person) => {
     const date = birthday(person)
-    return date && date.month === month && date.day === day && year >= date.year
+    const observedDay = date?.month === 1 && date.day === 29 && new Date(year, 1, 29).getMonth() !== 1 ? 28 : date?.day
+    return date && date.month === month && observedDay === day && year >= date.year
   })
 }
 

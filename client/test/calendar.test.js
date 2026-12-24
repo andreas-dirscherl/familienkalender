@@ -8,6 +8,8 @@ const relative = { id: 'b', name: 'Anna' }
 test('birthdays use the calendar date and exclude years before birth', () => {
   assert.deepEqual(birthday(person), { year: 2000, month: 1, day: 29 })
   assert.deepEqual(birthdaysFor([person], 1, 29, 2024), [person])
+  assert.deepEqual(birthdaysFor([person], 1, 28, 2025), [person])
+  assert.deepEqual(birthdaysFor([person], 1, 28, 2024), [])
   assert.deepEqual(birthdaysFor([person], 1, 29, 1999), [])
   assert.equal(birthday({}), null)
 })

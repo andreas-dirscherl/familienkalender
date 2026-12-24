@@ -94,6 +94,23 @@ test('calendar API', async t => {
     peopleMode = 'default';
   });
 
+  await t.test('stored key can only be reused for the same normalized server', async () => {
+    const settings = { apiKey: '', groups: {}, albumIds: [] };
+    const before = calls.length;
+    const differentServer = `${remoteUrl}/different`;
+    assert.equal((await call('/api/test', 'POST', { serverUrl: differentServer, apiKey: '' })).status, 400);
+    assert.equal(calls.length, before);
+    assert.equal((await call('/api/config', 'PUT', { ...settings, serverUrl: differentServer })).status, 400);
+    assert.equal((await (await call('/api/config')).json()).serverUrl, remoteUrl);
+    assert.equal((await call('/api/test', 'POST', { serverUrl: `${remoteUrl}/api/`, apiKey: '' })).status, 200);
+    assert.equal((await call('/api/config', 'PUT', { ...settings, serverUrl: `${remoteUrl}/api/` })).status, 200);
+    const explicit = await call('/api/test', 'POST', { serverUrl: differentServer, apiKey: 'different-key' });
+    assert.equal(explicit.status, 502);
+    assert.ok(calls.slice(before).filter(c => c.url.startsWith('/different/')).every(c => c.key === 'different-key'));
+    assert.equal((await call('/api/config', 'PUT', { ...settings, serverUrl: differentServer, apiKey: 'different-key' })).status, 200);
+    assert.equal((await call('/api/config', 'PUT', { ...settings, serverUrl: remoteUrl, apiKey: 'secret-key' })).status, 200);
+  });
+
   await t.test('test connection and list resources', async () => {
     assert.deepEqual(await (await call('/api/test', 'POST', { serverUrl: remoteUrl, apiKey: '' })).json(), { success: true });
     assert.equal(calls.at(-1).key, 'secret-key');

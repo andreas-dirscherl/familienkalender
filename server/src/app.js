@@ -47,6 +47,15 @@ function validateKey(value) {
   return value.trim();
 }
 
+function resolveKey(current, serverUrl, apiKey) {
+  if (apiKey) return apiKey;
+  if (!current.apiKey) throw new HttpError(400, 'API key is required');
+  if (!current.serverUrl || validateUrl(current.serverUrl) !== serverUrl) {
+    throw new HttpError(400, 'API key is required when changing Immich server');
+  }
+  return current.apiKey;
+}
+
 function validateGroups(groups) {
   if (!groups || typeof groups !== 'object' || Array.isArray(groups) || Object.keys(groups).length > 100 ||
       Object.entries(groups).some(([id, name]) => !UUID.test(id) || typeof name !== 'string' || name.length > 100)) {
@@ -168,8 +177,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const groups = validateGroups(body.groups);
     const albumIds = validateIds(body.albumIds, 'albumIds');
     const config = await store.update(current => {
-      const key = apiKey || current.apiKey;
-      if (!key) throw new HttpError(400, 'API key is required');
+      const key = resolveKey(current, serverUrl, apiKey);
       return { serverUrl, apiKey: key, groups, albumIds };
     });
     res.json(publicConfig(config));
@@ -179,7 +187,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const body = req.body ?? {};
     const current = await store.read();
     const serverUrl = validateUrl(body.serverUrl ?? current.serverUrl);
-    const apiKey = validateKey(body.apiKey ?? '') || current.apiKey;
+    const apiKey = resolveKey(current, serverUrl, validateKey(body.apiKey ?? ''));
     const config = { serverUrl, apiKey };
     const [people, albums] = await Promise.all([
       jsonRequest(config, '/people'), jsonRequest(config, '/albums'),
