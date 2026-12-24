@@ -16,7 +16,9 @@ ENV NODE_ENV=production PORT=3000 DATA_DIR=/app/data
 WORKDIR /app
 COPY --from=backend --chown=node:node /app/server /app/server
 COPY --from=frontend --chown=node:node /app/client/dist /app/client/dist
-RUN mkdir -p /app/data && chown node:node /app/data
-USER node
+RUN apk add --no-cache su-exec && mkdir -p /app/data && chown node:node /app/data
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 EXPOSE 3000
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["node", "server/index.js"]

@@ -293,6 +293,10 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
   });
   app.use((err, _req, res, _next) => {
     if (res.headersSent) return res.destroy();
+    if (!(err instanceof HttpError) && !err.type) console.error(err);
+    if (['EACCES', 'EPERM', 'EROFS'].includes(err.code)) {
+      return res.status(500).json({ error: 'Konfiguration kann nicht gespeichert werden: Datenverzeichnis ist nicht beschreibbar' });
+    }
     const status = err instanceof HttpError ? err.status : err.type === 'entity.parse.failed' ? 400 :
       err.type === 'entity.too.large' ? 413 : 500;
     res.status(status).json({ error: err instanceof HttpError ? err.message :
