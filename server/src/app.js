@@ -144,7 +144,7 @@ function requireId(id) {
   return id.toLowerCase();
 }
 
-export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, peopleCacheMs = 300000 } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, peopleCacheMs = 1800000 } = {}) {
   const app = express();
   let peopleCache = null;
   const store = createStore(dataDir);
@@ -208,21 +208,25 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
         throw new HttpError(502, 'Invalid response from Immich');
       }
       const previousSize = people.size;
+      let named = 0;
+      let seen = 0;
       for (const person of data.people) {
         if (!person || typeof person.id !== 'string') throw new HttpError(502, 'Invalid response from Immich');
-        people.set(person.id, person);
+        seen++;
+        if (typeof person.name !== 'string' || !person.name.trim()) continue;
+        named++;
+        people.set(person.id, { id: person.id, name: person.name, birthDate: person.birthDate ?? null });
         if (people.size > 50000) throw new HttpError(502, 'Immich people exceeded result limit');
       }
+      // Immich lists named people first and then thousands of unnamed face clusters. Those are not
+      // useful here, so stop as soon as a page contains no named person at all.
+      if (seen && !named) return [...people.values()];
       const total = Number.isSafeInteger(data.total) && data.total >= 0 ? data.total : null;
       const hasNext = data.hasNextPage ?? (total !== null
-        ? people.size < total
+        ? (page - 1) * 1000 + seen < total
         : data.people.length >= 1000);
-      if (!hasNext) {
-        // Immich lists every detected face cluster; only named people are useful here.
-        return [...people.values()].filter(person => typeof person.name === 'string' && person.name.trim())
-          .map(({ id, name, birthDate }) => ({ id, name, birthDate: birthDate ?? null }));
-      }
-      if (people.size === previousSize) throw new HttpError(502, 'Invalid pagination from Immich');
+      if (!hasNext) return [...people.values()];
+      if (people.size === previousSize && named) throw new HttpError(502, 'Invalid pagination from Immich');
     }
     throw new HttpError(502, 'Immich people exceeded pagination limit');
   }

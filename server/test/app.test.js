@@ -38,6 +38,8 @@ test('calendar API', async t => {
         res.end(JSON.stringify({ people: [page === 1 ? { id: p1, name: 'One', birthDate: '1990-01-02', thumbnailPath: '/x' } : { id: p2, name: 'Two' }, { id: p1.replace(/a/g, 'c'), name: '' }], hasNextPage: page === 1 }));
       } else if (peopleMode === 'legacy') {
         res.end(JSON.stringify({ people: [{ id: page === 1 ? p1 : p2, name: page === 1 ? 'One' : 'Two' }], total: 2, hidden: 1 }));
+      } else if (peopleMode === 'unnamed-tail') {
+        res.end(JSON.stringify({ people: page === 1 ? [{ id: p1, name: 'One' }] : [{ id: p2, name: '' }], hasNextPage: true }));
       } else if (peopleMode === 'repeated') {
         res.end(JSON.stringify({ people: [{ id: p1, name: 'One' }], hasNextPage: true }));
       } else {
