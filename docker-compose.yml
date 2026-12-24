@@ -1,0 +1,13 @@
+services:
+  familienkalender:
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATA_DIR: /app/data
+      IMMICH_ALLOWED_HOSTS: "${IMMICH_ALLOWED_HOSTS:-}"
+    volumes:
+      - "${APPDATA_PATH:-./data}:/app/data"
+    restart: unless-stopped
