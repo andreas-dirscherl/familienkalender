@@ -212,6 +212,7 @@ export default function App() {
   const [draftState, setDraftState] = useState('')
   const [dirtyTick, setDirtyTick] = useState(0)
   const [progress, setProgress] = useState(0)
+  const [installEvent, setInstallEvent] = useState(null)
   const configRef = useRef(null)
   const saveChain = useRef(Promise.resolve())
   const pendingSaves = useRef(0)
@@ -256,6 +257,18 @@ export default function App() {
     refreshDrafts()
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
+  useEffect(() => {
+    const onPrompt = (event) => { event.preventDefault(); setInstallEvent(event) }
+    const onInstalled = () => setInstallEvent(null)
+    window.addEventListener('beforeinstallprompt', onPrompt)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => { window.removeEventListener('beforeinstallprompt', onPrompt); window.removeEventListener('appinstalled', onInstalled) }
+  }, [])
+  async function installApp() {
+    installEvent.prompt()
+    await installEvent.userChoice
+    setInstallEvent(null)
+  }
   useEffect(() => { localStorage.setItem('calendarOptions', JSON.stringify(options)) }, [options])
   const family = useMemo(() => people.filter((person) => config?.groups?.[person.id] === 'Familie'), [people, config])
   const liveCalendarPeople = useMemo(() => people.filter((person) => config?.groups?.[person.id]), [people, config])
@@ -427,7 +440,7 @@ export default function App() {
   const nav = ['Start', 'Personen & Alben', 'Kalender', 'Vorschau']
 
   return <div className="app">
-    <header className="topbar no-print"><button className="brand" onClick={() => setStep(0)}><span className="brand-icon">✳</span><span>familien<span>kalender</span></span></button><div className="top-actions"><button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Farbschema wechseln">{theme === 'light' ? '☾' : '☀'}</button><button className="secondary" onClick={() => setSettings(true)}>⚙ <span>Einstellungen</span></button></div></header>
+    <header className="topbar no-print"><button className="brand" onClick={() => setStep(0)}><img className="brand-icon" src="/icon.svg" alt="" /><span>familien<span>kalender</span></span></button><div className="top-actions">{installEvent && <button className="secondary" onClick={installApp}>⤓ <span>App installieren</span></button>}<button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Farbschema wechseln">{theme === 'light' ? '☾' : '☀'}</button><button className="secondary" onClick={() => setSettings(true)}>⚙ <span>Einstellungen</span></button></div></header>
     <main className="workspace no-print">
       <nav className="steps" aria-label="Kalender erstellen">{nav.map((label, index) => <button key={label} className={index === step ? 'active' : ''} disabled={index === 3 && !generated} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>
       {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Meldung schließen">×</button></div>}
