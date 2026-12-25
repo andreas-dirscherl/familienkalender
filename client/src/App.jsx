@@ -6,7 +6,7 @@ import './App.css'
 const PHOTO_DRAG = 'application/x-calendar-photo'
 const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
 const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
-const GROUPS = ['Familie', 'Weitere Familie', 'Sonstige']
+const GROUPS = ['Familie', 'Weitere Familie', 'Freunde']
 const initialOptions = { year: new Date().getFullYear() + 1, format: 'A4', orientation: 'portrait', cover: true, count: 3 }
 
 async function api(path, options = {}) {
@@ -143,7 +143,7 @@ function AlbumPicker({ albums, selectedIds, loading, onToggle, onClear }) {
   </div>
 }
 
-function PeopleBoard({ people, groups, loading, saving, syncedAt, syncing, onSync, onAssign }) {
+function PeopleBoard({ people, groups, loading, saving, syncedAt, syncing, complete, onSync, onAssign }) {
   const [search, setSearch] = useState('')
   const [dragId, setDragId] = useState(null)
   const [over, setOver] = useState(null)
@@ -186,8 +186,8 @@ function PeopleBoard({ people, groups, loading, saving, syncedAt, syncing, onSyn
   return <div className="card people-board">
     <h2>Personen {saving && <span className="count">speichert …</span>}</h2>
     <p>Es werden nur Personen mit Geburtstag in Immich angezeigt. Ziehe Personen in eine Gruppe – nur zugeordnete Personen erscheinen im Kalender. Die Zuordnung wird automatisch gespeichert.</p>
-    <div className="sync-bar"><span>{syncedAt ? `Zuletzt mit Immich synchronisiert: ${formatDateTime(syncedAt)}` : 'Noch nicht mit Immich synchronisiert.'}</span><button className="secondary" disabled={syncing || loading} onClick={onSync}>{syncing ? 'Synchronisiere …' : '↻ Neu synchronisieren'}</button></div>
-    {zone('pool', 'Zur Auswahl', loading ? 'Personen werden aus Immich geladen …' : people.length ? 'Keine Person passt zur Suche.' : 'Keine Personen mit Geburtstag gefunden.')}
+    <div className="sync-bar"><span>{syncing ? `Weitere Personen werden aus Immich nachgeladen … (${people.length} mit Geburtstag gefunden)` : !complete ? 'Die Synchronisation mit Immich ist unvollständig – bitte erneut synchronisieren.' : syncedAt ? `Zuletzt mit Immich synchronisiert: ${formatDateTime(syncedAt)}` : 'Noch nicht mit Immich synchronisiert.'}</span><button className="secondary" disabled={syncing || loading} onClick={onSync}>{syncing ? 'Synchronisiere …' : '↻ Neu synchronisieren'}</button></div>
+    {zone('pool', 'Zur Auswahl', loading || syncing ? 'Personen werden aus Immich geladen …' : people.length ? 'Keine Person passt zur Suche.' : 'Keine Personen mit Geburtstag gefunden.')}
     <div className="group-zones">{GROUPS.map((group) => zone(group, group, 'Hierher ziehen'))}</div>
   </div>
 }
@@ -204,7 +204,8 @@ export default function App() {
   const [saving, setSaving] = useState(false)
   const [loadingLists, setLoadingLists] = useState(false)
   const [syncedAt, setSyncedAt] = useState(null)
-  const [syncingPeople, setSyncingPeople] = useState(false)
+  const [peopleSyncing, setPeopleSyncing] = useState(false)
+  const [peopleComplete, setPeopleComplete] = useState(true)
   const [drafts, setDrafts] = useState([])
   const [draftId, setDraftId] = useState(null)
   const [draftName, setDraftName] = useState('')
@@ -232,6 +233,8 @@ export default function App() {
   function applyPeople(data) {
     setPeople(data.people)
     setSyncedAt(data.syncedAt)
+    setPeopleSyncing(Boolean(data.syncing))
+    setPeopleComplete(Boolean(data.complete))
   }
   async function loadData() {
     setLoadingLists(true)
@@ -243,9 +246,15 @@ export default function App() {
     setLoadingLists(false)
   }
   async function syncPeople() {
-    setSyncingPeople(true)
-    try { applyPeople(await api('/people/sync', { method: 'POST' })) } catch (err) { setError(err.message) } finally { setSyncingPeople(false) }
+    setPeopleSyncing(true)
+    try { applyPeople(await api('/people/sync', { method: 'POST' })) } catch (err) { setPeopleSyncing(false); setError(err.message) }
   }
+  // The server loads the remaining people from Immich in the background; pick them up as they arrive.
+  useEffect(() => {
+    if (!peopleSyncing) return undefined
+    const timer = setInterval(() => { api('/people').then(applyPeople).catch(() => setPeopleSyncing(false)) }, 2500)
+    return () => clearInterval(timer)
+  }, [peopleSyncing])
   async function refreshDrafts() {
     try { setDrafts(await api('/drafts')) } catch (err) { setError(err.message) }
   }
@@ -451,7 +460,7 @@ export default function App() {
             {drafts.length ? <div className="draft-list">{drafts.map((draft) => <div className={`draft-row ${draft.id === draftId ? 'active' : ''}`} key={draft.id}><div className="person-info"><strong>{draft.name}</strong><small>Kalender {draft.year} · zuletzt bearbeitet {formatDateTime(draft.updatedAt)}{draft.id === draftId ? ' · geöffnet' : ''}</small></div><button className="primary" onClick={() => openDraft(draft.id)}>Weiter bearbeiten</button><button className="secondary" onClick={() => deleteDraft(draft)} aria-label={`Entwurf ${draft.name} löschen`}>Löschen</button></div>)}</div> : <p>Noch keine Entwürfe. Jeder erstellte Kalender wird automatisch als Entwurf gespeichert und kann hier später weiterbearbeitet werden.</p>}
           </div></>}
         {step === 1 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 01</span><h1>Deine Menschen</h1><p>Ordne Personen einer Gruppe zu und wähle auf Wunsch Alben als Fotoquelle.</p></div></div>
-          <PeopleBoard people={people} groups={config?.groups || {}} loading={loadingLists} saving={saving} syncedAt={syncedAt} syncing={syncingPeople} onSync={syncPeople} onAssign={assignPerson} />
+          <PeopleBoard people={people} groups={config?.groups || {}} loading={loadingLists} saving={saving} syncedAt={syncedAt} syncing={peopleSyncing} complete={peopleComplete} onSync={syncPeople} onAssign={assignPerson} />
           <AlbumPicker albums={albums} selectedIds={config?.albumIds || []} loading={loadingLists} onToggle={toggleAlbum} onClear={() => updateConfig({ albumIds: [] })} /><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
         {step === 2 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 02</span><h1>Dein Kalender</h1><p>Wähle das passende Format für deine Erinnerungen.</p></div></div><div className="card options-grid">
           <label>Kalenderjahr<input type="number" min="1900" max="9999" value={options.year} onChange={(event) => { setOptions({ ...options, year: Number(event.target.value) }); setGenerated(false) }} /></label>

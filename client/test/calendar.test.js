@@ -65,6 +65,28 @@ test('birthday photos stay first and are topped up with family photos of the mon
   assert.deepEqual(result.map((asset) => asset.id), ['shared', 'extra'])
 })
 
+test('photos from the month and with few people are preferred', async () => {
+  const photos = [
+    { id: 'other-month', localDateTime: '2022-03-01T10:00:00.000Z', peopleIds: ['a', 'b'] },
+    { id: 'crowd', localDateTime: '2022-02-01T10:00:00.000Z', peopleIds: ['a', 'b', ...Array.from({ length: 9 }, (_, index) => `x${index}`)] },
+    { id: 'same-month', localDateTime: '2022-02-01T10:00:00.000Z', peopleIds: ['a', 'b'] },
+  ]
+  const result = await findMonthPhotos([person], [relative], 1, 2024, [], async () => photos)
+  assert.deepEqual(result.map((asset) => asset.id), ['same-month', 'other-month', 'crowd'])
+})
+
+test('with several birthday children the photos of the close family come first', async () => {
+  const friend = { id: 'c', name: 'Friend', birthDate: '1990-02-10' }
+  const calls = []
+  const photos = [{ id: 'friend-only', peopleIds: ['c'] }, { id: 'family', peopleIds: ['a', 'b'] }, { id: 'friend-with-family', peopleIds: ['c', 'b'] }]
+  const result = await findMonthPhotos([person, friend], [person, relative], 1, 2024, [], async (ids) => { calls.push(ids); return photos })
+  assert.deepEqual(result.map((asset) => asset.id), ['family', 'friend-with-family', 'friend-only'])
+  const twoFamily = { id: 'b', name: 'Anna', birthDate: '1991-02-02' }
+  calls.length = 0
+  await findMonthPhotos([person, twoFamily], [person, twoFamily], 1, 2024, [], async (ids) => { calls.push(ids); return photos })
+  assert.deepEqual(calls[0], ['a', 'b'])
+})
+
 test('only images are ranked and favorites come first', () => {
   const result = rankAssets([{ id: 'video', type: 'VIDEO' }, { id: 'other', type: 'IMAGE' }, { id: 'favorite', isFavorite: true }])
   assert.deepEqual(result.map((asset) => asset.id), ['favorite', 'other'])

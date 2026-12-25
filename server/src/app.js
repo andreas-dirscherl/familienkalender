@@ -12,8 +12,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDS = 100;
 const PEOPLE_PAGE = 250;
 const PEOPLE_TTL = 6 * 60 * 60 * 1000;
+const SYNC_RETRY = 60 * 1000;
 const MAX_DRAFTS = 200;
-const GROUPS = ['Familie', 'Weitere Familie', 'Sonstige'];
+const GROUPS = ['Familie', 'Weitere Familie', 'Freunde'];
 const EMPTY_CONFIG = { serverUrl: '', apiKey: '', groups: {}, albumIds: [] };
 
 class HttpError extends Error {
@@ -107,6 +108,8 @@ function createStore(dataDir) {
       if (!data || typeof data.serverUrl !== 'string' || typeof data.apiKey !== 'string' ||
           !data.groups || typeof data.groups !== 'object' || Array.isArray(data.groups) ||
           !Array.isArray(data.albumIds)) throw new Error('Invalid configuration');
+      // The group "Sonstige" was renamed to "Freunde".
+      for (const [id, group] of Object.entries(data.groups)) if (group === 'Sonstige') data.groups[id] = 'Freunde';
       return data;
     } catch (error) {
       if (error.code === 'ENOENT') return { ...EMPTY_CONFIG };
@@ -295,9 +298,11 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
   });
 
   const peoplePath = path.join(dataDir, 'people.json');
-  let syncing = null;
+  let sync = null;
+  let syncFailedAt = 0;
 
-  async function fetchPeople(config) {
+  // Walks through all people page by page; onPage receives everything found so far.
+  async function fetchPeople(config, onPage) {
     const people = new Map();
     const allIds = new Set();
     for (let page = 1; page <= 1000; page++) {
@@ -307,75 +312,97 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
         throw new HttpError(502, 'Invalid response from Immich');
       }
       const previousIds = allIds.size;
-      let named = 0;
       let seen = 0;
       for (const person of data.people) {
         if (!person || typeof person.id !== 'string') throw new HttpError(502, 'Invalid response from Immich');
         seen++;
         allIds.add(person.id);
         if (typeof person.name !== 'string' || !person.name.trim()) continue;
-        named++;
         if (typeof person.birthDate !== 'string' || !person.birthDate) continue;
         people.set(person.id, { id: person.id, name: person.name, birthDate: person.birthDate });
         if (people.size > 50000) throw new HttpError(502, 'Immich people exceeded result limit');
       }
-      // Immich lists named people first, followed by thousands of unnamed face clusters. Once a page
-      // contains an unnamed person, every remaining person is unnamed as well and not useful here.
-      if (named < seen) return [...people.values()];
       const total = Number.isSafeInteger(data.total) && data.total >= 0 ? data.total : null;
       const hasNext = data.hasNextPage ?? (total !== null
         ? (page - 1) * PEOPLE_PAGE + seen < total
         : data.people.length >= PEOPLE_PAGE);
-      if (!hasNext) return [...people.values()];
-      if (allIds.size === previousIds) throw new HttpError(502, 'Invalid pagination from Immich');
+      if (hasNext && allIds.size === previousIds) throw new HttpError(502, 'Invalid pagination from Immich');
+      await onPage([...people.values()], !hasNext);
+      if (!hasNext) return;
     }
     throw new HttpError(502, 'Immich people exceeded pagination limit');
   }
-  function syncPeople(config) {
-    syncing ??= fetchPeople(config)
-      .then(async people => {
-        const data = { serverUrl: validateUrl(config.serverUrl), syncedAt: new Date().toISOString(), people };
-        await writeJson(peoplePath, data);
-        return data;
-      })
-      .finally(() => { syncing = null; });
-    return syncing;
+
+  // The first page is available quickly (state.first); the remaining pages are loaded in the
+  // background. Without a complete copy every page is stored right away, so progress survives a restart.
+  function startSync(config, existing) {
+    if (sync) return sync;
+    const serverUrl = validateUrl(config.serverUrl);
+    const state = { people: [] };
+    let settle;
+    state.first = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    state.first.catch(() => {});
+    fetchPeople(config, async (people, last) => {
+      state.people = people;
+      if (last || !existing) await writeJson(peoplePath, { serverUrl, syncedAt: new Date().toISOString(), complete: last, people });
+      settle.resolve();
+    }).catch(error => {
+      syncFailedAt = Date.now();
+      settle.reject(error);
+      console.error('People sync failed:', error.message);
+    }).finally(() => { sync = null; });
+    sync = state;
+    return state;
   }
   async function cachedPeople(config) {
     const data = await readJson(peoplePath).catch(() => null);
     return data && Array.isArray(data.people) && data.serverUrl === validateUrl(config.serverUrl) ? data : null;
   }
-  const isStale = data => !(Date.now() - Date.parse(data.syncedAt) < PEOPLE_TTL);
-  const peopleResponse = data => ({ people: data.people, syncedAt: data.syncedAt, syncing: Boolean(syncing) });
+  const isComplete = data => Boolean(data) && data.complete !== false;
+  const needsRefresh = data => data.complete === false || !(Date.now() - Date.parse(data.syncedAt) < PEOPLE_TTL);
+  // While a sync runs, people found so far are added to the stored copy.
+  function peopleResponse(cache) {
+    const people = new Map((cache?.people ?? []).map(person => [person.id, person]));
+    if (sync) for (const person of sync.people) people.set(person.id, person);
+    return {
+      people: [...people.values()],
+      syncedAt: isComplete(cache) ? cache.syncedAt : null,
+      syncing: Boolean(sync),
+      complete: isComplete(cache),
+    };
+  }
   function requireConfigured(config) {
     if (!config.serverUrl || !config.apiKey) throw new HttpError(400, 'Immich is not configured');
-  }
-  function refreshInBackground(config) {
-    syncPeople(config).catch(error => console.error('People sync failed:', error.message));
   }
   if (warmup) {
     store.read().then(async config => {
       if (!config.serverUrl || !config.apiKey) return;
-      const data = await cachedPeople(config);
-      if (!data || isStale(data)) refreshInBackground(config);
+      const cache = await cachedPeople(config);
+      if (!cache || needsRefresh(cache)) startSync(config, isComplete(cache) ? cache : null);
     }).catch(error => console.error('Initial people sync failed:', error.message));
   }
 
-  // Served from the synchronised copy in the data directory; Immich is only queried for the first
-  // sync, when the copy is outdated (refresh runs in the background) or on request.
+  // Served from the synchronised copy in the data directory. Immich is only queried for the first
+  // sync, when the copy is outdated or incomplete (in the background) and on request.
   app.get('/api/people', async (_req, res) => {
     const config = await store.read();
     requireConfigured(config);
-    let data = await cachedPeople(config);
-    if (!data) data = await syncPeople(config);
-    else if (isStale(data)) refreshInBackground(config);
-    res.json(peopleResponse(data));
+    let cache = await cachedPeople(config);
+    if (!sync && (!cache || (needsRefresh(cache) && Date.now() - syncFailedAt > SYNC_RETRY))) {
+      startSync(config, isComplete(cache) ? cache : null);
+    }
+    if (!cache) {
+      await sync.first;
+      cache = await cachedPeople(config);
+    }
+    res.json(peopleResponse(cache));
   });
   app.post('/api/people/sync', async (_req, res) => {
     const config = await store.read();
     requireConfigured(config);
-    const data = await syncPeople(config);
-    res.json({ ...peopleResponse(data), syncing: false });
+    const cache = await cachedPeople(config);
+    await startSync(config, isComplete(cache) ? cache : null).first;
+    res.json(peopleResponse(await cachedPeople(config)));
   });
   app.get('/api/albums', async (_req, res) => {
     const data = await jsonRequest(await store.read(), '/albums');
@@ -394,7 +421,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const seen = new Set();
     for (let count = 0; ; count++) {
       if (count >= 1000) throw new HttpError(502, 'Immich search exceeded pagination limit');
-      const body = { size: 1000, type: 'IMAGE', withExif: true, ...(personIds.length && { personIds }),
+      const body = { size: 1000, type: 'IMAGE', withExif: true, withPeople: true, ...(personIds.length && { personIds }),
         ...(albumIds.length && { albumIds }), ...(cursor ? { cursor } : { page }) };
       const result = await jsonRequest(config, '/search/metadata', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -429,6 +456,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const slim = { id: asset.id };
     for (const key of ['type', 'isFavorite', 'localDateTime']) if (asset[key] !== undefined) slim[key] = asset[key];
     if (asset.exifInfo) slim.exifInfo = { exifImageWidth: asset.exifInfo.exifImageWidth, exifImageHeight: asset.exifInfo.exifImageHeight };
+    if (Array.isArray(asset.people)) slim.peopleIds = asset.people.map(person => person?.id).filter(id => typeof id === 'string');
     return slim;
   }
 

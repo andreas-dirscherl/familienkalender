@@ -25,6 +25,8 @@ test('calendar API', async t => {
   const calls = [];
   let badRemote = false;
   let peopleMode = 'default';
+  let gate = null;
+  let releaseGate = null;
   const remote = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -40,8 +42,11 @@ test('calendar API', async t => {
           : [{ id: p2, name: 'Two', birthDate: '1991-03-04' }, { id: p1.replace(/a/g, 'd'), name: '', birthDate: '1980-01-01' }], hasNextPage: page === 1 }));
       } else if (peopleMode === 'legacy') {
         res.end(JSON.stringify({ people: [{ id: page === 1 ? p1 : p2, name: page === 1 ? 'One' : 'Two', birthDate: page === 1 ? '1990-01-02' : '1991-03-04' }], total: 2, hidden: 1 }));
-      } else if (peopleMode === 'unnamed-tail') {
-        res.end(JSON.stringify({ people: [{ id: p1, name: 'One', birthDate: '1990-01-02' }, { id: p2, name: '', birthDate: '1991-03-04' }], hasNextPage: true }));
+      } else if (peopleMode === 'gated') {
+        if (page === 2) await gate;
+        res.end(JSON.stringify({ people: page === 1 ? [{ id: p1, name: 'One', birthDate: '1990-01-02' }] : [{ id: p2, name: 'Two', birthDate: '1991-03-04' }], hasNextPage: page === 1 }));
+      } else if (peopleMode === 'late-named') {
+        res.end(JSON.stringify({ people: page === 1 ? [{ id: p1, name: 'One', birthDate: '1990-01-02' }, { id: p1.replace(/a/g, 'e'), name: '' }] : [{ id: p2, name: 'Two', birthDate: '1991-03-04' }], hasNextPage: page === 1 }));
       } else if (peopleMode === 'repeated') {
         res.end(JSON.stringify({ people: [{ id: p1, name: 'One', birthDate: '1990-01-02' }], hasNextPage: true }));
       } else {
@@ -53,7 +58,7 @@ test('calendar API', async t => {
     } else if (req.url === '/api/search/metadata') {
       const body = JSON.parse(raw);
       const onlyP2 = body.personIds?.length === 1 && body.personIds[0] === p2;
-      const items = onlyP2 ? [{ id: asset2, localDateTime: '2023-06-14T10:00:00.000Z', isFavorite: true, exifInfo: { exifImageWidth: 4, exifImageHeight: 3, make: 'x' } }, { id: asset1, localDateTime: '2022-07-01T10:00:00.000Z' }]
+      const items = onlyP2 ? [{ id: asset2, localDateTime: '2023-06-14T10:00:00.000Z', isFavorite: true, exifInfo: { exifImageWidth: 4, exifImageHeight: 3, make: 'x' }, people: [{ id: p1, faces: [{}] }, { id: p2 }] }, { id: asset1, localDateTime: '2022-07-01T10:00:00.000Z' }]
         : body.personIds?.length && body.page === 1 ? [{ id: asset1 }] : [{ id: asset1 }, { id: asset2 }];
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ assets: { items, nextPage: !onlyP2 && body.personIds?.length && body.page === 1 ? '2' : null } }));
@@ -74,6 +79,16 @@ test('calendar API', async t => {
     method, ...(body !== undefined && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   });
 
+  const people = async () => (await call('/api/people')).json();
+  const settled = async () => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const data = await people();
+      if (!data.syncing) return data;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('sync did not finish');
+  };
+
   await t.test('config persists securely and blank key edits preserve it', async () => {
     assert.deepEqual(await (await call('/api/config')).json(), { configured: false, serverUrl: '', groups: {}, albumIds: [] });
     let response = await call('/api/config', 'PUT', { serverUrl: remoteUrl + '/api/', apiKey: 'secret-key', groups: { [p1]: 'Familie' }, albumIds: [album] });
@@ -88,16 +103,46 @@ test('calendar API', async t => {
     assert.equal(JSON.stringify(await (await call('/api/config')).json()).includes('secret-key'), false);
   });
 
-  await t.test('people are synchronised, persisted and served without asking Immich again', async () => {
-    const sync = async () => (await call('/api/people/sync', 'POST')).json();
-    const people = async () => (await call('/api/people')).json();
+  await t.test('the group "Sonstige" is renamed to "Freunde" in stored configurations', async () => {
+    const file = path.join(dir, 'data', 'config.json');
+    const stored = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...stored, groups: { [p1]: 'Sonstige', [p2]: 'Familie' } }));
+    assert.deepEqual((await (await call('/api/config')).json()).groups, { [p1]: 'Freunde', [p2]: 'Familie' });
+    assert.equal((await call('/api/config', 'PUT', { serverUrl: remoteUrl, apiKey: '', groups: { [p1]: 'Sonstige' }, albumIds: [] })).status, 400);
+    assert.equal((await call('/api/config', 'PUT', { serverUrl: remoteUrl, apiKey: '', groups: { [p1]: 'Freunde' }, albumIds: [] })).status, 200);
+    await writeFile(file, JSON.stringify(stored));
+  });
+
+  await t.test('people are synchronised page by page, persisted and served without asking Immich again', async () => {
     const one = { id: p1, name: 'One', birthDate: '1990-01-02' };
     const two = { id: p2, name: 'Two', birthDate: '1991-03-04' };
-    peopleMode = 'paginated';
-    const synced = await sync();
-    assert.deepEqual(synced.people, [one, two]);
-    assert.ok(Date.parse(synced.syncedAt) > 0);
+    const dataFile = path.join(dir, 'data', 'people.json');
+
+    // First sync: the first page is returned immediately, the rest is loaded in the background.
+    peopleMode = 'gated';
+    gate = new Promise(resolve => { releaseGate = resolve; });
+    let response = await call('/api/people/sync', 'POST');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { people: [one], syncedAt: null, syncing: true, complete: false });
+    assert.deepEqual(await people(), { people: [one], syncedAt: null, syncing: true, complete: false });
+    assert.equal(JSON.parse(await readFile(dataFile, 'utf8')).complete, false);
+    releaseGate();
+    let data = await settled();
+    assert.deepEqual(data.people, [one, two]);
+    assert.equal(data.complete, true);
+    assert.ok(Date.parse(data.syncedAt) > 0);
+    assert.equal(JSON.parse(await readFile(dataFile, 'utf8')).complete, true);
     assert.ok(calls.filter(c => c.url.startsWith('/api/people?')).every(c => new URL(c.url, 'http://example.test').searchParams.get('withHidden') === 'true'));
+
+    // Refreshing keeps showing the stored people until the new copy is complete.
+    gate = new Promise(resolve => { releaseGate = resolve; });
+    data = await (await call('/api/people/sync', 'POST')).json();
+    assert.deepEqual(data.people, [one, two]);
+    assert.equal(data.syncing, true);
+    assert.equal(data.complete, true);
+    releaseGate();
+    await settled();
+
     const before = calls.length;
     peopleMode = 'default';
     assert.deepEqual((await people()).people, [one, two]);
@@ -107,15 +152,24 @@ test('calendar API', async t => {
     assert.deepEqual((await (await fetch(`${restartedBase}/api/people`)).json()).people, [one, two]);
     await new Promise(resolve => restarted.close(resolve));
     assert.equal(calls.length, before);
+
+    // People without name or birthday are skipped, named people on later pages are still found.
+    peopleMode = 'paginated';
+    await call('/api/people/sync', 'POST');
+    assert.deepEqual((await settled()).people, [one, two]);
+    peopleMode = 'late-named';
+    await call('/api/people/sync', 'POST');
+    assert.deepEqual((await settled()).people, [one, two]);
     peopleMode = 'legacy';
-    assert.deepEqual((await sync()).people, [one, two]);
-    peopleMode = 'unnamed-tail';
-    const tail = calls.length;
-    assert.deepEqual((await sync()).people, [one]);
-    assert.equal(calls.slice(tail).filter(c => c.url.startsWith('/api/people?')).length, 1);
+    await call('/api/people/sync', 'POST');
+    assert.deepEqual((await settled()).people, [one, two]);
+
+    // A failing refresh keeps the stored copy.
     peopleMode = 'repeated';
-    assert.equal((await call('/api/people/sync', 'POST')).status, 502);
-    assert.deepEqual((await people()).people, [one]);
+    await call('/api/people/sync', 'POST');
+    data = await settled();
+    assert.deepEqual(data.people, [one, two]);
+    assert.equal(data.complete, true);
     peopleMode = 'default';
   });
 
@@ -140,7 +194,8 @@ test('calendar API', async t => {
     assert.deepEqual(await (await call('/api/test', 'POST', { serverUrl: remoteUrl, apiKey: '' })).json(), { success: true });
     assert.equal(calls.at(-1).key, 'secret-key');
     assert.equal((await call('/api/test', 'POST', { serverUrl: remoteUrl, apiKey: 'invalid-key' })).status, 502);
-    assert.deepEqual((await (await call('/api/people/sync', 'POST')).json()).people, [{ id: p1, name: 'Family', birthDate: '1990-01-02' }]);
+    assert.equal((await call('/api/people/sync', 'POST')).status, 200);
+    assert.deepEqual((await settled()).people, [{ id: p1, name: 'Family', birthDate: '1990-01-02' }]);
     assert.deepEqual(await (await call('/api/albums')).json(), [{ id: album }]);
   });
 
@@ -150,8 +205,8 @@ test('calendar API', async t => {
     assert.deepEqual(await response.json(), [{ id: asset1 }, { id: asset2 }]);
     const searches = calls.filter(c => c.url === '/api/search/metadata');
     assert.deepEqual(searches.map(c => c.body), [
-      { size: 1000, type: 'IMAGE', withExif: true, personIds: [p1, p2], albumIds: [album], page: 1 },
-      { size: 1000, type: 'IMAGE', withExif: true, personIds: [p1, p2], albumIds: [album], page: 2 },
+      { size: 1000, type: 'IMAGE', withExif: true, withPeople: true, personIds: [p1, p2], albumIds: [album], page: 1 },
+      { size: 1000, type: 'IMAGE', withExif: true, withPeople: true, personIds: [p1, p2], albumIds: [album], page: 2 },
     ]);
     assert.equal((await call('/api/assets/search', 'POST', { personIds: [], albumIds: [album] })).status, 200);
     assert.equal((await call('/api/assets/search', 'POST', { personIds: [] })).status, 400);
@@ -160,7 +215,7 @@ test('calendar API', async t => {
   await t.test('search can match any person and filter by month of the year', async () => {
     const before = calls.length;
     const response = await call('/api/assets/search', 'POST', { personIds: [p2], matchAny: true, months: [5] });
-    assert.deepEqual(await response.json(), [{ id: asset2, localDateTime: '2023-06-14T10:00:00.000Z', isFavorite: true, exifInfo: { exifImageWidth: 4, exifImageHeight: 3 } }]);
+    assert.deepEqual(await response.json(), [{ id: asset2, localDateTime: '2023-06-14T10:00:00.000Z', isFavorite: true, exifInfo: { exifImageWidth: 4, exifImageHeight: 3 }, peopleIds: [p1, p2] }]);
     assert.equal(calls.slice(before).filter(c => c.url === '/api/search/metadata').length, 1);
     const any = await (await call('/api/assets/search', 'POST', { personIds: [p1, p2], matchAny: true, months: [5, 6] })).json();
     assert.deepEqual(any.map(asset => asset.id).sort(), [asset1, asset2]);
