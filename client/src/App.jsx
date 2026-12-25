@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { birthday, birthdaysFor, findMonthPhotos } from './calendar.js'
+import { birthday, birthdaysFor, EXTRA_PHOTOS, findMonthPhotos, loadFamilyPhotos } from './calendar.js'
 import './App.css'
 
+const PHOTO_DRAG = 'application/x-calendar-photo'
 const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
 const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
 const GROUPS = ['Familie', 'Weitere Familie', 'Sonstige']
@@ -20,7 +21,7 @@ async function api(path, options = {}) {
   return response.json()
 }
 
-function CalendarPage({ month, options, people, photos, positions, cover = false }) {
+function CalendarPage({ month, options, people, photos, positions, cover = false, onDropPhoto }) {
   const days = new Date(options.year, month + 1, 0).getDate()
   const firstDay = (new Date(options.year, month, 1).getDay() + 6) % 7
   const cells = Array.from({ length: Math.ceil((firstDay + days) / 7) * 7 }, (_, index) => {
@@ -34,7 +35,7 @@ function CalendarPage({ month, options, people, photos, positions, cover = false
       <PhotoGrid photos={photos} positions={positions} />
     </> : <>
       <div className="page-heading"><div><span>UNSERE ERINNERUNGEN</span><h1>{MONTHS[month]}</h1></div><strong>{options.year}</strong></div>
-      <PhotoGrid photos={photos} positions={positions} />
+      <PhotoGrid photos={photos} positions={positions} onDropPhoto={onDropPhoto} />
       <div className="calendar-grid" style={{ '--weeks': cells.length / 7 }}>
         {WEEKDAYS.map((day) => <div className="weekday" key={day}>{day}</div>)}
         {cells.map((day, index) => <div className={`calendar-day ${index % 7 > 4 ? 'weekend' : ''} ${!day ? 'empty' : ''}`} key={index}>
@@ -50,9 +51,23 @@ function CalendarPage({ month, options, people, photos, positions, cover = false
   </article>
 }
 
-function PhotoGrid({ photos = [], positions = {} }) {
-  return <div className={`photo-grid photo-count-${photos.length}`}>
-    {photos.length ? photos.map((photo) => <img key={photo.id} src={`/api/assets/${encodeURIComponent(photo.id)}/original`} onError={(event) => { const fallback = `/api/assets/${encodeURIComponent(photo.id)}/thumbnail`; if (!event.currentTarget.src.endsWith(fallback)) event.currentTarget.src = fallback }} alt="" style={{ objectPosition: `${positions[photo.id]?.x ?? 50}% ${positions[photo.id]?.y ?? 50}%` }} />) : <div className="photo-placeholder">Platz für schöne Erinnerungen</div>}
+function PhotoGrid({ photos = [], positions = {}, onDropPhoto }) {
+  const [over, setOver] = useState(null)
+  // Photos from the suggestion list can be dropped on a photo (replace) or on the page itself (add).
+  const droppable = (index) => onDropPhoto ? {
+    onDragOver: (event) => {
+      if (!Array.from(event.dataTransfer.types).includes(PHOTO_DRAG)) return
+      event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy'; setOver(index)
+    },
+    onDragLeave: () => setOver(null),
+    onDrop: (event) => {
+      const id = event.dataTransfer.getData(PHOTO_DRAG)
+      if (!id) return
+      event.preventDefault(); event.stopPropagation(); setOver(null); onDropPhoto(index, id)
+    },
+  } : {}
+  return <div className={`photo-grid photo-count-${photos.length} ${over === photos.length ? 'drop-over' : ''}`} {...droppable(photos.length)}>
+    {photos.length ? photos.map((photo, index) => <img key={photo.id} className={over === index ? 'drop-over' : ''} {...droppable(index)} src={`/api/assets/${encodeURIComponent(photo.id)}/original`} onError={(event) => { const fallback = `/api/assets/${encodeURIComponent(photo.id)}/thumbnail`; if (!event.currentTarget.src.endsWith(fallback)) event.currentTarget.src = fallback }} alt="" style={{ objectPosition: `${positions[photo.id]?.x ?? 50}% ${positions[photo.id]?.y ?? 50}%` }} />) : <div className="photo-placeholder">Platz für schöne Erinnerungen</div>}
   </div>
 }
 
@@ -94,7 +109,41 @@ function formatBirthDate(value) {
   return value.slice(0, 10).split('-').reverse().join('.')
 }
 
-function PeopleBoard({ people, groups, loading, saving, onAssign }) {
+function formatDateTime(value) {
+  return new Date(value).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })
+}
+
+function AlbumPicker({ albums, selectedIds, loading, onToggle, onClear }) {
+  const [search, setSearch] = useState('')
+  const sorted = useMemo(() => [...albums].sort((a, b) => (a.albumName || '').localeCompare(b.albumName || '', 'de', { numeric: true })), [albums])
+  const term = search.trim().toLocaleLowerCase('de')
+  const visible = term ? sorted.filter((album) => (album.albumName || '').toLocaleLowerCase('de').includes(term)) : sorted
+  const chosen = sorted.filter((album) => selectedIds.includes(album.id))
+  return <div className="card album-picker">
+    <h2>Alben <span className="optional">optional</span> <span className="count">{albums.length}</span></h2>
+    <p>Nur Fotos aus ausgewählten Alben verwenden. Ohne Auswahl werden alle passenden Fotos durchsucht.</p>
+    <div className="album-toolbar">
+      {albums.length > 6 && <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Album suchen …" aria-label="Album suchen" />}
+      <span className="album-summary">{chosen.length ? `${chosen.length} ausgewählt` : 'Alle Fotos werden durchsucht'}</span>
+      {chosen.length > 0 && <button className="secondary" onClick={onClear}>Auswahl aufheben</button>}
+    </div>
+    {chosen.length > 0 && <div className="album-chips">{chosen.map((album) => <button key={album.id} className="chip" onClick={() => onToggle(album.id, false)} aria-label={`${album.albumName} entfernen`}>{album.albumName} <span aria-hidden="true">×</span></button>)}</div>}
+    <div className="album-grid">
+      {visible.map((album) => {
+        const checked = selectedIds.includes(album.id)
+        return <label className={`album-card ${checked ? 'selected' : ''}`} key={album.id}>
+          <input type="checkbox" checked={checked} onChange={(event) => onToggle(album.id, event.target.checked)} />
+          {album.albumThumbnailAssetId ? <img src={`/api/assets/${encodeURIComponent(album.albumThumbnailAssetId)}/thumbnail`} loading="lazy" alt="" /> : <span className="album-placeholder" aria-hidden="true">▣</span>}
+          <span className="album-name"><strong>{album.albumName || 'Ohne Namen'}</strong>{Number.isInteger(album.assetCount) && <small>{album.assetCount} {album.assetCount === 1 ? 'Element' : 'Elemente'}</small>}</span>
+          <span className="album-check" aria-hidden="true">{checked ? '✓' : ''}</span>
+        </label>
+      })}
+      {!visible.length && <p className="zone-empty">{loading ? 'Alben werden geladen …' : albums.length ? 'Kein Album passt zur Suche.' : 'Keine Alben gefunden.'}</p>}
+    </div>
+  </div>
+}
+
+function PeopleBoard({ people, groups, loading, saving, syncedAt, syncing, onSync, onAssign }) {
   const [search, setSearch] = useState('')
   const [dragId, setDragId] = useState(null)
   const [over, setOver] = useState(null)
@@ -137,6 +186,7 @@ function PeopleBoard({ people, groups, loading, saving, onAssign }) {
   return <div className="card people-board">
     <h2>Personen {saving && <span className="count">speichert …</span>}</h2>
     <p>Es werden nur Personen mit Geburtstag in Immich angezeigt. Ziehe Personen in eine Gruppe – nur zugeordnete Personen erscheinen im Kalender. Die Zuordnung wird automatisch gespeichert.</p>
+    <div className="sync-bar"><span>{syncedAt ? `Zuletzt mit Immich synchronisiert: ${formatDateTime(syncedAt)}` : 'Noch nicht mit Immich synchronisiert.'}</span><button className="secondary" disabled={syncing || loading} onClick={onSync}>{syncing ? 'Synchronisiere …' : '↻ Neu synchronisieren'}</button></div>
     {zone('pool', 'Zur Auswahl', loading ? 'Personen werden aus Immich geladen …' : people.length ? 'Keine Person passt zur Suche.' : 'Keine Personen mit Geburtstag gefunden.')}
     <div className="group-zones">{GROUPS.map((group) => zone(group, group, 'Hierher ziehen'))}</div>
   </div>
@@ -153,6 +203,15 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadingLists, setLoadingLists] = useState(false)
+  const [syncedAt, setSyncedAt] = useState(null)
+  const [syncingPeople, setSyncingPeople] = useState(false)
+  const [drafts, setDrafts] = useState([])
+  const [draftId, setDraftId] = useState(null)
+  const [draftName, setDraftName] = useState('')
+  const [draftPeople, setDraftPeople] = useState(null)
+  const [draftState, setDraftState] = useState('')
+  const [dirtyTick, setDirtyTick] = useState(0)
+  const [progress, setProgress] = useState(0)
   const configRef = useRef(null)
   const saveChain = useRef(Promise.resolve())
   const pendingSaves = useRef(0)
@@ -163,30 +222,45 @@ export default function App() {
     try { return { ...initialOptions, ...JSON.parse(localStorage.getItem('calendarOptions') || '{}') } } catch { return initialOptions }
   })
   const [month, setMonth] = useState(0)
-  const [suggestions, setSuggestions] = useState(Array.from({ length: 12 }, () => []))
-  const [selected, setSelected] = useState(Array.from({ length: 12 }, () => []))
+  const emptyMonths = () => Array.from({ length: 12 }, () => [])
+  const [suggestions, setSuggestions] = useState(emptyMonths)
+  const [selected, setSelected] = useState(emptyMonths)
   const [positions, setPositions] = useState({})
   const [editing, setEditing] = useState(null)
 
+  function applyPeople(data) {
+    setPeople(data.people)
+    setSyncedAt(data.syncedAt)
+  }
   async function loadData() {
     setLoadingLists(true)
     const report = (err) => setError(err.message)
     await Promise.all([
-      api('/people').then(setPeople).catch(report),
+      api('/people').then(applyPeople).catch(report),
       api('/albums').then(setAlbums).catch(report),
     ])
     setLoadingLists(false)
+  }
+  async function syncPeople() {
+    setSyncingPeople(true)
+    try { applyPeople(await api('/people/sync', { method: 'POST' })) } catch (err) { setError(err.message) } finally { setSyncingPeople(false) }
+  }
+  async function refreshDrafts() {
+    try { setDrafts(await api('/drafts')) } catch (err) { setError(err.message) }
   }
   useEffect(() => {
     api('/config').then((value) => {
       applyConfig(value)
       if (value.configured) loadData()
     }).catch((err) => setError(err.message))
+    refreshDrafts()
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('theme', theme) }, [theme])
   useEffect(() => { localStorage.setItem('calendarOptions', JSON.stringify(options)) }, [options])
   const family = useMemo(() => people.filter((person) => config?.groups?.[person.id] === 'Familie'), [people, config])
-  const calendarPeople = useMemo(() => people.filter((person) => config?.groups?.[person.id]), [people, config])
+  const liveCalendarPeople = useMemo(() => people.filter((person) => config?.groups?.[person.id]), [people, config])
+  // An opened draft keeps the people it was created with, independent of later changes to the groups.
+  const calendarPeople = draftPeople ?? liveCalendarPeople
 
   function applyConfig(value) {
     configRef.current = value
@@ -217,6 +291,71 @@ export default function App() {
     const current = configRef.current.albumIds || []
     updateConfig({ albumIds: checked ? [...current, albumId] : current.filter((id) => id !== albumId) })
   }
+  function touch() { setDirtyTick((tick) => tick + 1) }
+  function draftBody({ name, people: draftPeopleList, selected: draftSelected, suggestions: draftSuggestions, positions: draftPositions }) {
+    return JSON.stringify({
+      name: name.trim() || `Kalender ${options.year}`,
+      options: { year: options.year, format: options.format, orientation: options.orientation, cover: options.cover, count: Number(options.count) },
+      people: draftPeopleList.map(({ id, name: personName, birthDate }) => ({ id, name: personName, birthDate: birthDate.slice(0, 10) })),
+      months: draftSelected.map((items, index) => ({
+        selected: items.map((photo) => photo.id),
+        suggestions: draftSuggestions[index].map((photo) => photo.id),
+        positions: draftPositions[index] || {},
+      })),
+    })
+  }
+  async function storeDraft(body) {
+    const saved = draftId
+      ? await api(`/drafts/${draftId}`, { method: 'PUT', body })
+      : await api('/drafts', { method: 'POST', body })
+    setDraftId(saved.id)
+    if (!draftName.trim()) setDraftName(saved.name)
+    setDraftState('saved')
+    refreshDrafts()
+  }
+  async function saveDraft() {
+    setDraftState('saving')
+    try {
+      await storeDraft(draftBody({ name: draftName, people: calendarPeople, selected, suggestions, positions }))
+    } catch (err) { setDraftState(''); setError(err.message) }
+  }
+  // Changes to an existing draft are stored automatically shortly after the last edit.
+  useEffect(() => {
+    if (!dirtyTick || !draftId) return undefined
+    const timer = setTimeout(saveDraft, 1200)
+    return () => clearTimeout(timer)
+  }, [dirtyTick])
+  async function openDraft(id) {
+    setError(''); setNotice('')
+    try {
+      const draft = await api(`/drafts/${id}`)
+      setOptions({ ...initialOptions, ...draft.options })
+      setDraftPeople(draft.people)
+      setSelected(draft.months.map((entry) => entry.selected.map((photoId) => ({ id: photoId }))))
+      setSuggestions(draft.months.map((entry) => entry.suggestions.map((photoId) => ({ id: photoId }))))
+      setPositions(Object.fromEntries(draft.months.map((entry, index) => [index, entry.positions])))
+      setDraftId(draft.id)
+      setDraftName(draft.name)
+      setDraftState('saved')
+      setMonth(0)
+      setEditing(null)
+      setGenerated(true)
+      setStep(3)
+    } catch (err) { setError(err.message) }
+  }
+  function newCalendar() {
+    setDraftId(null); setDraftName(''); setDraftPeople(null); setDraftState('')
+    setSelected(emptyMonths()); setSuggestions(emptyMonths()); setPositions({})
+    setGenerated(false); setEditing(null); setMonth(0); setStep(1)
+  }
+  async function deleteDraft(draft) {
+    if (!window.confirm(`Entwurf „${draft.name}“ wirklich löschen?`)) return
+    try {
+      await api(`/drafts/${draft.id}`, { method: 'DELETE' })
+      if (draft.id === draftId) { setDraftId(null); setDraftState('') }
+      refreshDrafts()
+    } catch (err) { setError(err.message) }
+  }
   async function printCalendar() {
     setPrinting(true)
     await Promise.all([...document.querySelectorAll('.print-only img')].map((image) => image.decode().catch(() => {})))
@@ -224,19 +363,34 @@ export default function App() {
     window.print()
   }
   async function generate() {
-    setBusy(true); setError(''); setNotice('')
+    setBusy(true); setError(''); setNotice(''); setProgress(0)
     try {
-      const search = (personIds) => api('/assets/search', { method: 'POST', body: JSON.stringify({ personIds, albumIds: config.albumIds || [] }) })
-      const results = []
-      for (let m = 0; m < 12; m++) {
-        results.push(await findMonthPhotos(calendarPeople, family, m, options.year, config.albumIds || [], search))
+      const albumIds = config.albumIds || []
+      const search = (personIds, extra = {}) => api('/assets/search', { method: 'POST', body: JSON.stringify({ personIds, albumIds, ...extra }) })
+      const familyPhotos = await loadFamilyPhotos(family, search)
+      const results = Array.from({ length: 12 })
+      let next = 0
+      let done = 0
+      const worker = async () => {
+        while (next < 12) {
+          const m = next++
+          results[m] = await findMonthPhotos(liveCalendarPeople, family, m, options.year, albumIds, search, familyPhotos)
+          setProgress(++done)
+        }
       }
+      await Promise.all([worker(), worker(), worker()])
+      const chosen = results.map((items) => items.slice(0, Number(options.count)))
+      setDraftPeople(null)
       setSuggestions(results)
-      setSelected(results.map((items) => items.slice(0, Number(options.count))))
+      setSelected(chosen)
       setPositions({})
       setMonth(0)
+      setEditing(null)
       setGenerated(true)
       setStep(3)
+      try {
+        await storeDraft(draftBody({ name: draftName, people: liveCalendarPeople, selected: chosen, suggestions: results, positions: {} }))
+      } catch (err) { setError(`Der Entwurf konnte nicht gespeichert werden: ${err.message}`) }
     } catch (err) { setError(err.message) } finally { setBusy(false) }
   }
   function choosePhoto(index, photo) {
@@ -245,6 +399,22 @@ export default function App() {
       return items.map((item, i) => i === index ? photo : item)
     }))
     setEditing(null)
+    touch()
+  }
+  function addPhoto(photo) {
+    if (photos.length >= options.count) return setNotice('Der Kalender ist voll. Ziehe das Foto auf das Bild, das ersetzt werden soll.')
+    setSelected((current) => current.map((items, m) => m === month && !items.some((item) => item.id === photo.id) ? [...items, photo] : items))
+    touch()
+  }
+  function dropPhoto(index, photoId) {
+    const photo = (suggestions[month] || []).find((item) => item.id === photoId)
+    if (!photo) return
+    if (index < photos.length) choosePhoto(index, photo)
+    else addPhoto(photo)
+  }
+  function pickCandidate(photo) {
+    if (editing !== null && photos[editing]) choosePhoto(editing, photo)
+    else addPhoto(photo)
   }
   function shufflePhoto(index) {
     const choices = suggestions[month].filter((photo) => !selected[month].some((item) => item.id === photo.id))
@@ -252,6 +422,7 @@ export default function App() {
     else setNotice('Keine weiteren passenden Fotos für diesen Monat gefunden.')
   }
   const photos = selected[month] || []
+  const candidates = (suggestions[month] || []).filter((photo) => !photos.some((item) => item.id === photo.id)).slice(0, EXTRA_PHOTOS)
   const selectedPhoto = editing === null ? null : photos[editing]
   const nav = ['Start', 'Personen & Alben', 'Kalender', 'Vorschau']
 
@@ -262,21 +433,27 @@ export default function App() {
       {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Meldung schließen">×</button></div>}
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Meldung schließen">×</button></div>}
       <AnimatePresence mode="wait"><motion.section key={step} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
-        {step === 0 && <div className="hero"><span className="eyebrow">MOMENTE, DIE BLEIBEN</span><h1>Ein Jahr voller<br /><em>Erinnerungen.</em></h1><p>Gestalte einen persönlichen Kalender mit deinen Lieblingsmenschen und Fotos – direkt aus deiner Immich-Mediathek.</p><button className="primary large" onClick={() => setStep(1)}>Kalender gestalten <span>→</span></button><div className="hero-notes"><span>✦ Persönlich</span><span>◷ Für jedes Jahr</span><span>⌂ Selbst gehostet</span></div></div>}
+        {step === 0 && <><div className="hero"><span className="eyebrow">MOMENTE, DIE BLEIBEN</span><h1>Ein Jahr voller<br /><em>Erinnerungen.</em></h1><p>Gestalte einen persönlichen Kalender mit deinen Lieblingsmenschen und Fotos – direkt aus deiner Immich-Mediathek.</p><button className="primary large" onClick={() => setStep(1)}>Kalender gestalten <span>→</span></button><div className="hero-notes"><span>✦ Persönlich</span><span>◷ Für jedes Jahr</span><span>⌂ Selbst gehostet</span></div></div>
+          <div className="card drafts"><div className="drafts-heading"><h2>Entwürfe <span className="count">{drafts.length}</span></h2><button className="secondary" onClick={newCalendar}>+ Neuer Kalender</button></div>
+            {drafts.length ? <div className="draft-list">{drafts.map((draft) => <div className={`draft-row ${draft.id === draftId ? 'active' : ''}`} key={draft.id}><div className="person-info"><strong>{draft.name}</strong><small>Kalender {draft.year} · zuletzt bearbeitet {formatDateTime(draft.updatedAt)}{draft.id === draftId ? ' · geöffnet' : ''}</small></div><button className="primary" onClick={() => openDraft(draft.id)}>Weiter bearbeiten</button><button className="secondary" onClick={() => deleteDraft(draft)} aria-label={`Entwurf ${draft.name} löschen`}>Löschen</button></div>)}</div> : <p>Noch keine Entwürfe. Jeder erstellte Kalender wird automatisch als Entwurf gespeichert und kann hier später weiterbearbeitet werden.</p>}
+          </div></>}
         {step === 1 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 01</span><h1>Deine Menschen</h1><p>Ordne Personen einer Gruppe zu und wähle auf Wunsch Alben als Fotoquelle.</p></div></div>
-          <PeopleBoard people={people} groups={config?.groups || {}} loading={loadingLists} saving={saving} onAssign={assignPerson} />
-          <div className="card"><h2>Alben <span className="optional">optional</span></h2><p>Nur Fotos aus ausgewählten Alben verwenden. Ohne Auswahl werden alle passenden Fotos durchsucht.</p><div className="album-list">{albums.map((album) => <label className="album-option" key={album.id}><input type="checkbox" checked={(config?.albumIds || []).includes(album.id)} onChange={(event) => toggleAlbum(album.id, event.target.checked)} />{album.albumName}</label>)}{!albums.length && <span>{loadingLists ? 'Alben werden geladen …' : 'Keine Alben gefunden.'}</span>}</div></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
+          <PeopleBoard people={people} groups={config?.groups || {}} loading={loadingLists} saving={saving} syncedAt={syncedAt} syncing={syncingPeople} onSync={syncPeople} onAssign={assignPerson} />
+          <AlbumPicker albums={albums} selectedIds={config?.albumIds || []} loading={loadingLists} onToggle={toggleAlbum} onClear={() => updateConfig({ albumIds: [] })} /><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
         {step === 2 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 02</span><h1>Dein Kalender</h1><p>Wähle das passende Format für deine Erinnerungen.</p></div></div><div className="card options-grid">
           <label>Kalenderjahr<input type="number" min="1900" max="9999" value={options.year} onChange={(event) => { setOptions({ ...options, year: Number(event.target.value) }); setGenerated(false) }} /></label>
           <label>Papierformat<select value={options.format} onChange={(event) => { setOptions({ ...options, format: event.target.value }); setGenerated(false) }}><option>A4</option><option>A5</option></select></label>
           <label>Ausrichtung<select value={options.orientation} onChange={(event) => { setOptions({ ...options, orientation: event.target.value }); setGenerated(false) }}><option value="portrait">Hochformat</option><option value="landscape">Querformat</option></select></label>
           <label>Fotos pro Monat<select value={options.count} onChange={(event) => { setOptions({ ...options, count: Number(event.target.value) }); setGenerated(false) }}>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
-          <label className="check-label"><input type="checkbox" checked={options.cover} onChange={(event) => { setOptions({ ...options, cover: event.target.checked }); setGenerated(false) }} /> Deckblatt hinzufügen</label></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? 'Fotos werden gesucht …' : 'Vorschau erstellen →'}</button></div></>}
+          <label className="check-label"><input type="checkbox" checked={options.cover} onChange={(event) => { setOptions({ ...options, cover: event.target.checked }); setGenerated(false) }} /> Deckblatt hinzufügen</label></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? `Fotos werden gesucht … (${progress}/12)` : 'Vorschau erstellen →'}</button></div></>}
         {step === 3 && <><div className="section-heading preview-heading"><div><span className="eyebrow">SCHRITT 03</span><h1>Deine Vorschau</h1><p>Gestalte jeden Monat und drucke anschließend deinen Kalender.</p></div><button className="primary" disabled={printing} onClick={printCalendar}>{printing ? 'Bilder werden geladen …' : '↓ Drucken / PDF speichern'}</button></div>
+          <div className="card draft-bar"><label>Entwurf<input value={draftName} maxLength={100} placeholder={`Kalender ${options.year}`} onChange={(event) => { setDraftName(event.target.value); touch() }} /></label><button className="secondary" disabled={draftState === 'saving'} onClick={saveDraft}>{draftState === 'saving' ? 'Speichert …' : '💾 Entwurf speichern'}</button><span className="hint">{draftId ? (draftState === 'saving' ? 'Änderungen werden gespeichert …' : 'Änderungen werden automatisch im Entwurf gespeichert.') : 'Noch nicht als Entwurf gespeichert.'}</span></div>
           <div className="preview-toolbar"><button className="secondary" onClick={() => { setMonth((month + 11) % 12); setEditing(null) }}>←</button><strong>{MONTHS[month]} {options.year}</strong><button className="secondary" onClick={() => { setMonth((month + 1) % 12); setEditing(null) }}>→</button></div>
-          <div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage month={month} options={options} people={calendarPeople} photos={photos} positions={positions[month]} /></div>
-          <div className="card"><h2>Fotos bearbeiten</h2><p>Wähle ein Foto aus, um den Bildausschnitt anzupassen oder es auszutauschen.</p><div className="photo-editor">{photos.map((photo, index) => <div className="edit-photo" key={photo.id}><button onClick={() => setEditing(index)} aria-label={`Foto ${index + 1} bearbeiten`}><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button><button className="secondary" onClick={() => shufflePhoto(index)}>↻ Würfeln</button></div>)}{!photos.length && <p>Keine passenden Fotos gefunden. Prüfe Geburtstage und Album-Auswahl in Immich.</p>}</div>
-            {selectedPhoto && <div className="edit-panel"><h3>Foto {editing + 1} anpassen</h3>{['x', 'y'].map((axis) => <label key={axis}>{axis === 'x' ? 'Horizontal' : 'Vertikal'}<input type="range" min="0" max="100" value={positions[month]?.[selectedPhoto.id]?.[axis] ?? 50} onChange={(event) => setPositions({ ...positions, [month]: { ...positions[month], [selectedPhoto.id]: { ...positions[month]?.[selectedPhoto.id], [axis]: Number(event.target.value) } } })} /></label>)}<p>Oder ein anderes Foto wählen:</p><div className="suggestions">{suggestions[month].map((photo) => <button key={photo.id} onClick={() => choosePhoto(editing, photo)} aria-label="Dieses Foto auswählen"><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button>)}</div></div>}
+          <div className={`preview-layout ${options.orientation}`}><div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage month={month} options={options} people={calendarPeople} photos={photos} positions={positions[month]} onDropPhoto={dropPhoto} /></div>
+            <div className="card candidates"><h2>Weitere Fotos für {MONTHS[month]} <span className="count">{candidates.length}</span></h2><p>Ziehe ein Foto auf ein Bild im Kalender, um es zu ersetzen{photos.length < options.count ? ' oder auf die Seite, um es hinzuzufügen' : ''}. Ein Klick ersetzt das unten ausgewählte Foto.</p>
+              <div className="suggestions">{candidates.map((photo) => <div className="candidate" role="button" tabIndex={0} key={photo.id} draggable onDragStart={(event) => { event.dataTransfer.setData(PHOTO_DRAG, photo.id); event.dataTransfer.effectAllowed = 'copy' }} onClick={() => pickCandidate(photo)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pickCandidate(photo) } }} aria-label="Dieses Foto verwenden"><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} loading="lazy" draggable={false} alt="" /></div>)}{!candidates.length && <p>Keine weiteren Fotos für diesen Monat gefunden.</p>}</div></div></div>
+          <div className="card"><h2>Fotos bearbeiten</h2><p>Wähle ein Foto aus, um den Bildausschnitt anzupassen oder es auszutauschen.</p><div className="photo-editor">{photos.map((photo, index) => <div className="edit-photo" key={photo.id}><button onClick={() => setEditing(index)} aria-label={`Foto ${index + 1} bearbeiten`}><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button><button className="secondary" onClick={() => shufflePhoto(index)}>↻ Würfeln</button></div>)}{!photos.length && <p>Keine passenden Fotos gefunden. Prüfe Geburtstage, Familien-Zuordnung und Album-Auswahl.</p>}</div>
+            {selectedPhoto && <div className="edit-panel"><h3>Foto {editing + 1} anpassen</h3>{['x', 'y'].map((axis) => <label key={axis}>{axis === 'x' ? 'Horizontal' : 'Vertikal'}<input type="range" min="0" max="100" value={positions[month]?.[selectedPhoto.id]?.[axis] ?? 50} onChange={(event) => { setPositions({ ...positions, [month]: { ...positions[month], [selectedPhoto.id]: { ...positions[month]?.[selectedPhoto.id], [axis]: Number(event.target.value) } } }); touch() }} /></label>)}</div>}
           </div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Kalender ändern</button><span className="hint">Im Druckdialog „Als PDF speichern“ wählen. Kopf- und Fußzeilen deaktivieren.</span></div></>}
       </motion.section></AnimatePresence>
     </main>

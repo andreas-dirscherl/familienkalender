@@ -10,7 +10,7 @@ Repository auf dem Server bereitstellen, `.env.example` nach `.env` kopieren und
 docker compose up -d --build
 ```
 
-Die App unter `http://SERVER-IP:3000` öffnen. Das Volume wird nach `/app/data` eingebunden; ein Backup dieses Verzeichnisses sichert die Konfiguration. Der Immich-Server muss vom Container aus erreichbar sein. Bei getrennten Compose-Projekten kann dazu eine im Docker-Netz erreichbare Adresse erforderlich sein; `localhost` bezeichnet innerhalb des Containers nicht den Unraid-Host.
+Die App unter `http://SERVER-IP:3000` öffnen. Das Volume wird nach `/app/data` eingebunden und enthält alles, was die App speichert: `config.json` (Verbindung, Personen-Gruppen, Alben), `people.json` (synchronisierte Personen aus Immich) und `drafts/` (Kalender-Entwürfe). Diese Daten bleiben bei einem Container-Neustart oder -Update erhalten, solange `APPDATA_PATH` auf ein persistentes Host-Verzeichnis zeigt; ein Backup dieses Verzeichnisses sichert alles. Die Personenliste wird beim Start im Hintergrund aktualisiert und lässt sich in der App jederzeit neu synchronisieren. Der Immich-Server muss vom Container aus erreichbar sein. Bei getrennten Compose-Projekten kann dazu eine im Docker-Netz erreichbare Adresse erforderlich sein; `localhost` bezeichnet innerhalb des Containers nicht den Unraid-Host.
 
 Beim ersten Start Immich-URL und API-Key eingeben. Der Schlüssel benötigt `person.read`, `album.read`, `asset.read`, `asset.view` und `asset.download`. Personen und deren Geburtsdaten werden in Immich gepflegt. Gruppen und optional gewählte Alben werden in der App gespeichert.
 

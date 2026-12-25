@@ -1,6 +1,6 @@
 import express from 'express';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,9 @@ import { pipeline } from 'node:stream/promises';
 const localDist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDS = 100;
+const PEOPLE_PAGE = 250;
+const PEOPLE_TTL = 6 * 60 * 60 * 1000;
+const MAX_DRAFTS = 200;
 const GROUPS = ['Familie', 'Weitere Familie', 'Sonstige'];
 const EMPTY_CONFIG = { serverUrl: '', apiKey: '', groups: {}, albumIds: [] };
 
@@ -74,6 +77,27 @@ function publicConfig(config) {
   };
 }
 
+async function writeJson(file, data) {
+  const dir = path.dirname(file);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const temporary = path.join(dir, `.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, JSON.stringify(data), { mode: 0o600, flag: 'wx' });
+    await rename(temporary, file);
+  } finally {
+    await unlink(temporary).catch(() => {});
+  }
+}
+
+async function readJson(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 function createStore(dataDir) {
   const configPath = path.join(dataDir, 'config.json');
   let pending = Promise.resolve();
@@ -96,21 +120,91 @@ function createStore(dataDir) {
     },
     update(update) {
       const operation = pending.then(async () => {
-        const current = await load();
-        const config = update(current);
-        await mkdir(dataDir, { recursive: true, mode: 0o700 });
-        const temporary = path.join(dataDir, `.config-${randomUUID()}.tmp`);
-        try {
-          await writeFile(temporary, JSON.stringify(config), { mode: 0o600, flag: 'wx' });
-          await rename(temporary, configPath);
-        } finally {
-          await unlink(temporary).catch(() => {});
-        }
+        const config = update(await load());
+        await writeJson(configPath, config);
         return config;
       });
       pending = operation.catch(() => {});
       return operation;
     },
+  };
+}
+
+const MONTH_COUNT = 12;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}/;
+
+function validateText(value, field, max) {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new HttpError(400, `Invalid ${field}`);
+  return value.trim();
+}
+
+function validateDraft(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Invalid draft');
+  const { options, people, months } = body;
+  if (!options || typeof options !== 'object' || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999 ||
+      !['A4', 'A5'].includes(options.format) || !['portrait', 'landscape'].includes(options.orientation) ||
+      typeof options.cover !== 'boolean' || !Number.isInteger(options.count) || options.count < 1 || options.count > 4) {
+    throw new HttpError(400, 'Invalid options');
+  }
+  if (!Array.isArray(people) || people.length > 500) throw new HttpError(400, 'Invalid people');
+  if (!Array.isArray(months) || months.length !== MONTH_COUNT) throw new HttpError(400, 'Invalid months');
+  return {
+    name: validateText(body.name, 'name', 100),
+    options: { year: options.year, format: options.format, orientation: options.orientation, cover: options.cover, count: options.count },
+    people: people.map(person => {
+      if (!person || !UUID.test(person.id) || typeof person.name !== 'string' || person.name.length > 200 ||
+          typeof person.birthDate !== 'string' || !DATE_ONLY.test(person.birthDate)) throw new HttpError(400, 'Invalid people');
+      return { id: person.id.toLowerCase(), name: person.name, birthDate: person.birthDate.slice(0, 10) };
+    }),
+    months: months.map(month => {
+      if (!month || typeof month !== 'object') throw new HttpError(400, 'Invalid months');
+      const selected = validateIds(month.selected, 'selected photos');
+      const suggestions = validateIds(month.suggestions, 'suggested photos');
+      const positions = {};
+      for (const [id, value] of Object.entries(month.positions ?? {})) {
+        const x = Number(value?.x ?? 50);
+        const y = Number(value?.y ?? 50);
+        if (!UUID.test(id) || !(x >= 0 && x <= 100) || !(y >= 0 && y <= 100)) throw new HttpError(400, 'Invalid positions');
+        positions[id.toLowerCase()] = { x, y };
+      }
+      if (selected.length > 4 || suggestions.length > 80 || Object.keys(positions).length > 100) throw new HttpError(400, 'Invalid months');
+      return { selected, suggestions, positions };
+    }),
+  };
+}
+
+function createDrafts(dataDir) {
+  const dir = path.join(dataDir, 'drafts');
+  const file = id => path.join(dir, `${id}.json`);
+  const summary = ({ id, name, options, updatedAt }) => ({ id, name, year: options.year, updatedAt });
+  return {
+    async list() {
+      let names;
+      try { names = await readdir(dir); } catch (error) {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      }
+      const drafts = [];
+      for (const name of names) {
+        if (!/^[0-9a-f-]{36}\.json$/i.test(name)) continue;
+        try {
+          const draft = await readJson(path.join(dir, name));
+          if (draft?.id && draft.options) drafts.push(summary(draft));
+        } catch { /* ignore unreadable drafts */ }
+      }
+      return drafts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    },
+    get: id => readJson(file(id)),
+    async save(id, body, createdAt) {
+      const now = new Date().toISOString();
+      const draft = { id, ...validateDraft(body), createdAt: createdAt ?? now, updatedAt: now };
+      await writeJson(file(id), draft);
+      return draft;
+    },
+    remove: id => unlink(file(id)).then(() => true, error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }),
   };
 }
 
@@ -145,10 +239,10 @@ function requireId(id) {
   return id.toLowerCase();
 }
 
-export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, peopleCacheMs = 1800000 } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, warmup = true } = {}) {
   const app = express();
-  let peopleCache = null;
   const store = createStore(dataDir);
+  const drafts = createDrafts(dataDir);
   const clients = new Map();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -200,11 +294,14 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     res.json({ success: true });
   });
 
+  const peoplePath = path.join(dataDir, 'people.json');
+  let syncing = null;
+
   async function fetchPeople(config) {
     const people = new Map();
     const allIds = new Set();
     for (let page = 1; page <= 1000; page++) {
-      const data = await jsonRequest(config, `/people?size=1000&page=${page}&withHidden=true`);
+      const data = await jsonRequest(config, `/people?size=${PEOPLE_PAGE}&page=${page}&withHidden=true`);
       if (!Array.isArray(data?.people) ||
           (data.hasNextPage != null && typeof data.hasNextPage !== 'boolean')) {
         throw new HttpError(502, 'Invalid response from Immich');
@@ -222,71 +319,159 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
         people.set(person.id, { id: person.id, name: person.name, birthDate: person.birthDate });
         if (people.size > 50000) throw new HttpError(502, 'Immich people exceeded result limit');
       }
-      // Immich lists named people first and then thousands of unnamed face clusters. Those are not
-      // useful here, so stop as soon as a page contains no named person at all.
-      if (seen && !named) return [...people.values()];
+      // Immich lists named people first, followed by thousands of unnamed face clusters. Once a page
+      // contains an unnamed person, every remaining person is unnamed as well and not useful here.
+      if (named < seen) return [...people.values()];
       const total = Number.isSafeInteger(data.total) && data.total >= 0 ? data.total : null;
       const hasNext = data.hasNextPage ?? (total !== null
-        ? (page - 1) * 1000 + seen < total
-        : data.people.length >= 1000);
+        ? (page - 1) * PEOPLE_PAGE + seen < total
+        : data.people.length >= PEOPLE_PAGE);
       if (!hasNext) return [...people.values()];
       if (allIds.size === previousIds) throw new HttpError(502, 'Invalid pagination from Immich');
     }
     throw new HttpError(502, 'Immich people exceeded pagination limit');
   }
+  function syncPeople(config) {
+    syncing ??= fetchPeople(config)
+      .then(async people => {
+        const data = { serverUrl: validateUrl(config.serverUrl), syncedAt: new Date().toISOString(), people };
+        await writeJson(peoplePath, data);
+        return data;
+      })
+      .finally(() => { syncing = null; });
+    return syncing;
+  }
+  async function cachedPeople(config) {
+    const data = await readJson(peoplePath).catch(() => null);
+    return data && Array.isArray(data.people) && data.serverUrl === validateUrl(config.serverUrl) ? data : null;
+  }
+  const isStale = data => !(Date.now() - Date.parse(data.syncedAt) < PEOPLE_TTL);
+  const peopleResponse = data => ({ people: data.people, syncedAt: data.syncedAt, syncing: Boolean(syncing) });
+  function requireConfigured(config) {
+    if (!config.serverUrl || !config.apiKey) throw new HttpError(400, 'Immich is not configured');
+  }
+  function refreshInBackground(config) {
+    syncPeople(config).catch(error => console.error('People sync failed:', error.message));
+  }
+  if (warmup) {
+    store.read().then(async config => {
+      if (!config.serverUrl || !config.apiKey) return;
+      const data = await cachedPeople(config);
+      if (!data || isStale(data)) refreshInBackground(config);
+    }).catch(error => console.error('Initial people sync failed:', error.message));
+  }
+
+  // Served from the synchronised copy in the data directory; Immich is only queried for the first
+  // sync, when the copy is outdated (refresh runs in the background) or on request.
   app.get('/api/people', async (_req, res) => {
     const config = await store.read();
-    const key = `${config.serverUrl}\n${config.apiKey}`;
-    if (!peopleCache || peopleCache.key !== key || Date.now() - peopleCache.at >= peopleCacheMs) {
-      const entry = { key, at: Date.now(), promise: fetchPeople(config) };
-      peopleCache = entry;
-      entry.promise.catch(() => { if (peopleCache === entry) peopleCache = null; });
-    }
-    res.json(await peopleCache.promise);
+    requireConfigured(config);
+    let data = await cachedPeople(config);
+    if (!data) data = await syncPeople(config);
+    else if (isStale(data)) refreshInBackground(config);
+    res.json(peopleResponse(data));
+  });
+  app.post('/api/people/sync', async (_req, res) => {
+    const config = await store.read();
+    requireConfigured(config);
+    const data = await syncPeople(config);
+    res.json({ ...peopleResponse(data), syncing: false });
   });
   app.get('/api/albums', async (_req, res) => {
     const data = await jsonRequest(await store.read(), '/albums');
     if (!Array.isArray(data)) throw new HttpError(502, 'Invalid response from Immich');
-    res.json(data);
+    res.json(data.map(album => {
+      const slim = { id: album.id };
+      for (const key of ['albumName', 'assetCount', 'albumThumbnailAssetId']) if (album?.[key] !== undefined) slim[key] = album[key];
+      return slim;
+    }));
   });
 
+  async function searchAssets(config, personIds, albumIds) {
+    const assets = new Map();
+    let page = 1;
+    let cursor;
+    const seen = new Set();
+    for (let count = 0; ; count++) {
+      if (count >= 1000) throw new HttpError(502, 'Immich search exceeded pagination limit');
+      const body = { size: 1000, type: 'IMAGE', withExif: true, ...(personIds.length && { personIds }),
+        ...(albumIds.length && { albumIds }), ...(cursor ? { cursor } : { page }) };
+      const result = await jsonRequest(config, '/search/metadata', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!Array.isArray(result?.assets?.items)) throw new HttpError(502, 'Invalid response from Immich');
+      for (const asset of result.assets.items) {
+        if (!asset || typeof asset.id !== 'string') throw new HttpError(502, 'Invalid response from Immich');
+        assets.set(asset.id, asset);
+        if (assets.size > 50000) throw new HttpError(502, 'Immich search exceeded result limit');
+      }
+      const nextCursor = result.assets.nextCursor;
+      const nextPage = result.assets.nextPage;
+      if (nextCursor != null && nextCursor !== '') {
+        if (typeof nextCursor !== 'string' || seen.has(`c:${nextCursor}`)) throw new HttpError(502, 'Invalid pagination from Immich');
+        seen.add(`c:${nextCursor}`);
+        cursor = nextCursor;
+      } else if (nextPage != null && nextPage !== '') {
+        const parsed = Number(nextPage);
+        if (!Number.isSafeInteger(parsed) || parsed <= page || cursor) throw new HttpError(502, 'Invalid pagination from Immich');
+        page = parsed;
+      } else break;
+    }
+    return assets;
+  }
+
+  function takenMonth(asset) {
+    const match = /^\d{4}-(\d{2})/.exec(asset.localDateTime || asset.fileCreatedAt || asset.exifInfo?.dateTimeOriginal || '');
+    return match ? Number(match[1]) - 1 : null;
+  }
+
+  function slimAsset(asset) {
+    const slim = { id: asset.id };
+    for (const key of ['type', 'isFavorite', 'localDateTime']) if (asset[key] !== undefined) slim[key] = asset[key];
+    if (asset.exifInfo) slim.exifInfo = { exifImageWidth: asset.exifInfo.exifImageWidth, exifImageHeight: asset.exifInfo.exifImageHeight };
+    return slim;
+  }
+
+  // matchAny returns photos showing at least one of the people (Immich itself requires all of them);
+  // months (0-11) keeps only photos taken in those calendar months, regardless of the year.
   app.post('/api/assets/search', async (req, res) => {
     const personIds = validateIds(req.body?.personIds, 'personIds');
     const albumIds = validateIds(req.body?.albumIds ?? [], 'albumIds');
+    const matchAny = req.body?.matchAny === true;
+    const months = req.body?.months == null ? null : req.body.months;
+    if (months !== null && (!Array.isArray(months) || months.length > MONTH_COUNT ||
+        months.some(month => !Number.isInteger(month) || month < 0 || month >= MONTH_COUNT))) {
+      throw new HttpError(400, 'Invalid months');
+    }
     if (!personIds.length && !albumIds.length) throw new HttpError(400, 'Select at least one person or album');
     const config = await store.read();
     const assets = new Map();
-    {
-      let page = 1;
-      let cursor;
-      const seen = new Set();
-      for (let count = 0; ; count++) {
-        if (count >= 1000) throw new HttpError(502, 'Immich search exceeded pagination limit');
-        const body = { size: 1000, type: 'IMAGE', withExif: true, ...(personIds.length && { personIds }),
-          ...(albumIds.length && { albumIds }), ...(cursor ? { cursor } : { page }) };
-        const result = await jsonRequest(config, '/search/metadata', {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        });
-        if (!Array.isArray(result?.assets?.items)) throw new HttpError(502, 'Invalid response from Immich');
-        for (const asset of result.assets.items) {
-          if (!asset || typeof asset.id !== 'string') throw new HttpError(502, 'Invalid response from Immich');
-          assets.set(asset.id, asset);
-          if (assets.size > 50000) throw new HttpError(502, 'Immich search exceeded result limit');
-        }
-        const nextCursor = result.assets.nextCursor;
-        const nextPage = result.assets.nextPage;
-        if (nextCursor != null && nextCursor !== '') {
-          if (typeof nextCursor !== 'string' || seen.has(`c:${nextCursor}`)) throw new HttpError(502, 'Invalid pagination from Immich');
-          seen.add(`c:${nextCursor}`);
-          cursor = nextCursor;
-        } else if (nextPage != null && nextPage !== '') {
-          const parsed = Number(nextPage);
-          if (!Number.isSafeInteger(parsed) || parsed <= page || cursor) throw new HttpError(502, 'Invalid pagination from Immich');
-          page = parsed;
-        } else break;
-      }
+    for (const ids of matchAny ? personIds.map(id => [id]) : [personIds]) {
+      for (const [id, asset] of await searchAssets(config, ids, albumIds)) assets.set(id, asset);
     }
-    res.json([...assets.values()]);
+    const wanted = months && new Set(months);
+    res.json([...assets.values()].filter(asset => !wanted || wanted.has(takenMonth(asset))).map(slimAsset));
+  });
+
+  app.get('/api/drafts', async (_req, res) => res.json(await drafts.list()));
+  app.post('/api/drafts', async (req, res) => {
+    if ((await drafts.list()).length >= MAX_DRAFTS) throw new HttpError(400, 'Too many drafts');
+    res.status(201).json(await drafts.save(randomUUID(), req.body));
+  });
+  app.get('/api/drafts/:id', async (req, res) => {
+    const draft = await drafts.get(requireId(req.params.id));
+    if (!draft) throw new HttpError(404, 'Draft not found');
+    res.json(draft);
+  });
+  app.put('/api/drafts/:id', async (req, res) => {
+    const id = requireId(req.params.id);
+    const existing = await drafts.get(id);
+    if (!existing) throw new HttpError(404, 'Draft not found');
+    res.json(await drafts.save(id, req.body, existing.createdAt));
+  });
+  app.delete('/api/drafts/:id', async (req, res) => {
+    if (!await drafts.remove(requireId(req.params.id))) throw new HttpError(404, 'Draft not found');
+    res.json({ success: true });
   });
 
   async function proxy(req, res, endpoint) {
@@ -296,7 +481,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
       await response.body?.cancel().catch(() => {});
       throw new HttpError(502, 'Invalid image from Immich');
     }
-    res.set({ 'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff',
+    res.set({ 'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400',
       'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': 'inline' });
     if (!response.body) return res.end();
     await pipeline(Readable.fromWeb(response.body), res);

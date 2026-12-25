@@ -18,12 +18,38 @@ export function rankAssets(assets) {
     .map(({ asset }) => asset)
 }
 
-export async function findMonthPhotos(people, family, month, year, albumIds, search) {
+export const EXTRA_PHOTOS = 10
+const MAX_SUGGESTIONS = 40
+
+export function takenMonth(asset) {
+  const match = /^\d{4}-(\d{2})/.exec(asset.localDateTime || '')
+  return match ? Number(match[1]) - 1 : null
+}
+
+// One pass over all photos of the family members, grouped by the calendar month they were taken in.
+export async function loadFamilyPhotos(family, search) {
+  const byMonth = Array.from({ length: 12 }, () => [])
+  if (!family.length) return { byMonth, all: [] }
+  const all = await search(family.map((person) => person.id), { matchAny: true })
+  for (const asset of all) {
+    const month = takenMonth(asset)
+    if (month !== null) byMonth[month].push(asset)
+  }
+  return { byMonth, all }
+}
+
+export async function findMonthPhotos(people, family, month, year, albumIds, search, familyPhotos = { byMonth: [], all: [] }) {
   const celebrants = people.filter((person) => birthday(person)?.month === month && birthday(person).year <= year)
   const pairs = celebrants.flatMap((person) => family.filter((relative) => relative.id !== person.id).map((relative) => [person.id, relative.id]))
   let found = []
   for (const pair of pairs) found.push(...await search(pair))
   if (!found.length) for (const person of celebrants) found.push(...await search([person.id]))
-  if (!found.length && albumIds.length) found = await search([])
-  return rankAssets(found)
+  const primary = rankAssets(found)
+  const used = new Set(primary.map((asset) => asset.id))
+  // Months without birthdays (or with too few photos) are filled with family photos taken in that month.
+  const supplement = rankAssets((familyPhotos.byMonth[month] || []).filter((asset) => !used.has(asset.id)))
+  let result = [...primary, ...supplement]
+  if (!result.length && albumIds.length) result = rankAssets(await search([]))
+  if (!result.length) result = rankAssets(familyPhotos.all)
+  return result.slice(0, MAX_SUGGESTIONS).map((asset) => ({ id: asset.id }))
 }
