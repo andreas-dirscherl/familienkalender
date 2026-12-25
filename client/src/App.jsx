@@ -67,7 +67,7 @@ function PhotoGrid({ photos = [], positions = {}, onDropPhoto }) {
     },
   } : {}
   return <div className={`photo-grid photo-count-${photos.length} ${over === photos.length ? 'drop-over' : ''}`} {...droppable(photos.length)}>
-    {photos.length ? photos.map((photo, index) => <img key={photo.id} className={over === index ? 'drop-over' : ''} {...droppable(index)} src={`/api/assets/${encodeURIComponent(photo.id)}/original`} onError={(event) => { const fallback = `/api/assets/${encodeURIComponent(photo.id)}/thumbnail`; if (!event.currentTarget.src.endsWith(fallback)) event.currentTarget.src = fallback }} alt="" style={{ objectPosition: `${positions[photo.id]?.x ?? 50}% ${positions[photo.id]?.y ?? 50}%` }} />) : <div className="photo-placeholder">Platz für schöne Erinnerungen</div>}
+    {photos.length ? photos.map((photo, index) => <img key={photo.id} className={over === index ? 'drop-over' : ''} {...droppable(index)} src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} decoding="async" alt="" style={{ objectPosition: `${positions[photo.id]?.x ?? 50}% ${positions[photo.id]?.y ?? 50}%` }} />) : <div className="photo-placeholder">Platz für schöne Erinnerungen</div>}
   </div>
 }
 
@@ -380,7 +380,9 @@ export default function App() {
   }
   async function printCalendar() {
     setPrinting(true)
-    await Promise.all([...document.querySelectorAll('.print-only img')].map((image) => image.decode().catch(() => {})))
+    // Wait until all images are decoded so the print preview does not have to load anything; broken or slow images are skipped.
+    const settle = (image) => Promise.race([image.decode().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 30000))])
+    await Promise.all([...document.querySelectorAll('.print-only img')].map(settle))
     setPrinting(false)
     window.print()
   }
