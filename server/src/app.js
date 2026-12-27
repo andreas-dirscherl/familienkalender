@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { fetchSchoolCalendar, isDateOnly } from './school-holidays.js';
+import { createAuthentication } from './auth.js';
 
 const localDist = fileURLToPath(new URL('../../client/dist/', import.meta.url));
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -141,6 +143,21 @@ function validateText(value, field, max) {
   return value.trim();
 }
 
+function validatePositions(input) {
+  if (input != null && (typeof input !== 'object' || Array.isArray(input))) throw new HttpError(400, 'Invalid positions');
+  const positions = {};
+  for (const [id, value] of Object.entries(input ?? {})) {
+    const x = Number(value?.x ?? 50);
+    const y = Number(value?.y ?? 50);
+    const zoom = value?.zoom === undefined ? undefined : Number(value.zoom);
+    if (!UUID.test(id) || !(x >= 0 && x <= 100) || !(y >= 0 && y <= 100) ||
+        (zoom !== undefined && !(zoom >= 1 && zoom <= 3))) throw new HttpError(400, 'Invalid positions');
+    positions[id.toLowerCase()] = { x, y, ...(zoom !== undefined && { zoom }) };
+  }
+  if (Object.keys(positions).length > 100) throw new HttpError(400, 'Invalid positions');
+  return positions;
+}
+
 function validateDraft(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Invalid draft');
   const { options, people, months } = body;
@@ -149,11 +166,48 @@ function validateDraft(body) {
       typeof options.cover !== 'boolean' || !Number.isInteger(options.count) || options.count < 1 || options.count > 4) {
     throw new HttpError(400, 'Invalid options');
   }
+  for (const [key, values] of Object.entries({ layout: ['classic', 'photo', 'calendar'], color: ['sage', 'ocean', 'clay'], fontSize: ['normal', 'large'] })) {
+    if (options[key] !== undefined && !values.includes(options[key])) throw new HttpError(400, 'Invalid options');
+  }
+  for (const key of ['showPublicHolidays', 'showSchoolHolidays', 'includeAssumption', 'includeAugsburg']) {
+    if (options[key] !== undefined && typeof options[key] !== 'boolean') throw new HttpError(400, 'Invalid options');
+  }
+  let schoolCalendar;
+  if (body.schoolCalendar != null) {
+    const data = body.schoolCalendar;
+    if (!data || typeof data !== 'object' || data.year !== options.year || !Array.isArray(data.periods) || data.periods.length < 5 || data.periods.length > 100 ||
+        data.periods.some(period => !period || !isDateOnly(period.start) || !isDateOnly(period.end) || period.start >= period.end ||
+          period.start > `${data.year}-12-31` || period.end <= `${data.year}-01-01` ||
+          typeof period.name !== 'string' || !period.name.trim() || period.name.length > 100)) throw new HttpError(400, 'Invalid school calendar');
+    schoolCalendar = { year: data.year, periods: data.periods.map(({ start, end, name }) => ({ start, end, name: name.trim() })) };
+    if (!schoolCalendar.periods.some(period => period.start <= `${data.year}-01-01`) ||
+        !schoolCalendar.periods.some(period => period.end > `${data.year}-12-31`)) throw new HttpError(400, 'Invalid school calendar');
+  }
+  if (options.showSchoolHolidays && !schoolCalendar) throw new HttpError(400, 'School calendar is required');
   if (!Array.isArray(people) || people.length > 500) throw new HttpError(400, 'Invalid people');
   if (!Array.isArray(months) || months.length !== MONTH_COUNT) throw new HttpError(400, 'Invalid months');
+  if (body.events !== undefined && (!Array.isArray(body.events) || body.events.length > 500)) throw new HttpError(400, 'Invalid events');
   return {
     name: validateText(body.name, 'name', 100),
-    options: { year: options.year, format: options.format, orientation: options.orientation, cover: options.cover, count: options.count },
+    ...(body.events !== undefined && { events: body.events.map(event => {
+      if (!event || typeof event.id !== 'string' || !UUID.test(event.id) || typeof event.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(event.date) || event.date.startsWith('0000-') ||
+          Number.isNaN(Date.parse(`${event.date}T00:00:00Z`)) || new Date(`${event.date}T00:00:00Z`).toISOString().slice(0, 10) !== event.date ||
+          typeof event.annual !== 'boolean') throw new HttpError(400, 'Invalid event');
+      return { id: event.id.toLowerCase(), title: validateText(event.title, 'event title', 100), date: event.date,
+        annual: event.annual, personIds: validateIds(event.personIds, 'event people'),
+        photoId: event.photoId == null ? null : requireId(typeof event.photoId === 'string' ? event.photoId : '') };
+    }) }),
+    options: { year: options.year, format: options.format, orientation: options.orientation, cover: options.cover, count: options.count,
+      ...(options.layout !== undefined && { layout: options.layout }), ...(options.color !== undefined && { color: options.color }),
+      ...(options.fontSize !== undefined && { fontSize: options.fontSize }),
+      ...Object.fromEntries(['showPublicHolidays', 'showSchoolHolidays', 'includeAssumption', 'includeAugsburg'].filter(key => options[key] !== undefined).map(key => [key, options[key]])) },
+    ...(schoolCalendar && { schoolCalendar }),
+    ...(body.cover !== undefined && { cover: (() => {
+      if (!body.cover || typeof body.cover !== 'object' || Array.isArray(body.cover)) throw new HttpError(400, 'Invalid cover');
+      const selected = validateIds(body.cover.selected, 'cover photos');
+      if (selected.length > 4) throw new HttpError(400, 'Invalid cover');
+      return { selected, positions: validatePositions(body.cover.positions) };
+    })() }),
     people: people.map(person => {
       if (!person || !UUID.test(person.id) || typeof person.name !== 'string' || person.name.length > 200 ||
           typeof person.birthDate !== 'string' || !DATE_ONLY.test(person.birthDate)) throw new HttpError(400, 'Invalid people');
@@ -163,14 +217,8 @@ function validateDraft(body) {
       if (!month || typeof month !== 'object') throw new HttpError(400, 'Invalid months');
       const selected = validateIds(month.selected, 'selected photos');
       const suggestions = validateIds(month.suggestions, 'suggested photos');
-      const positions = {};
-      for (const [id, value] of Object.entries(month.positions ?? {})) {
-        const x = Number(value?.x ?? 50);
-        const y = Number(value?.y ?? 50);
-        if (!UUID.test(id) || !(x >= 0 && x <= 100) || !(y >= 0 && y <= 100)) throw new HttpError(400, 'Invalid positions');
-        positions[id.toLowerCase()] = { x, y };
-      }
-      if (selected.length > 4 || suggestions.length > 80 || Object.keys(positions).length > 100) throw new HttpError(400, 'Invalid months');
+      const positions = validatePositions(month.positions);
+      if (selected.length > 4 || suggestions.length > 80) throw new HttpError(400, 'Invalid months');
       return { selected, suggestions, positions };
     }),
   };
@@ -242,12 +290,22 @@ function requireId(id) {
   return id.toLowerCase();
 }
 
-export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, warmup = true } = {}) {
+export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distDir, warmup = true, schoolCalendarFetch = fetch, authentication = {} } = {}) {
   const app = express();
   const store = createStore(dataDir);
   const drafts = createDrafts(dataDir);
   const clients = new Map();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.set({
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+    });
+    next();
+  });
+  if (process.env.AUTH_TRUST_PROXY) app.set('trust proxy', process.env.AUTH_TRUST_PROXY.split(',').map(value => value.trim()).filter(Boolean));
   app.use((req, res, next) => {
     const now = Date.now();
     let client = clients.get(req.ip);
@@ -262,6 +320,19 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     if (++client.count > 1200) return res.status(429).json({ error: 'Too many requests' });
     next();
   });
+  if (authentication !== false) {
+    const router = express.Router();
+    const ready = createAuthentication({ dataDir, origin: process.env.AUTH_PUBLIC_URL, secret: process.env.AUTH_SECRET,
+      setupCode: process.env.AUTH_SETUP_CODE, ...authentication })
+      .then(auth => { auth.mount(router); return auth; })
+      .catch(error => { console.error('Authentifizierung konnte nicht gestartet werden:', error.message); return null; });
+    app.locals.closeAuthentication = async () => { const auth = await ready; auth?.close(); };
+    app.use(async (req, res, next) => {
+      if (!req.path.startsWith('/api/')) return next();
+      if (!await ready) return res.status(503).json({ error: 'Authentifizierung ist nicht verfügbar. Serverkonfiguration prüfen.' });
+      return router(req, res, next);
+    });
+  }
   app.use('/api', express.json({ limit: '128kb', strict: true }));
   app.use('/api', (_req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -269,6 +340,19 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
   });
 
   app.get('/api/config', async (_req, res) => res.json(publicConfig(await store.read())));
+  app.get('/api/school-holidays', async (req, res) => {
+    if (typeof req.query.year !== 'string' || !/^\d{4}$/.test(req.query.year)) throw new HttpError(400, 'Ungültiges Kalenderjahr');
+    const year = Number(req.query.year);
+    if (year < 1900 || year > 9999) throw new HttpError(400, 'Ungültiges Kalenderjahr');
+    let data;
+    try { data = await fetchSchoolCalendar(year, schoolCalendarFetch); }
+    catch (error) {
+      console.error('School calendar fetch failed:', error.message);
+      throw new HttpError(502, 'Die bayerischen Ferientermine konnten nicht geladen werden. Bitte später erneut versuchen.');
+    }
+    if (!data) throw new HttpError(404, `Für ${year} liegen keine vollständigen bayerischen Ferientermine vor.`);
+    res.json(data);
+  });
   app.put('/api/config', async (req, res) => {
     const body = req.body ?? {};
     const serverUrl = validateUrl(body.serverUrl);
@@ -276,6 +360,10 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const groups = validateGroups(body.groups);
     const albumIds = validateIds(body.albumIds, 'albumIds');
     const config = await store.update(current => {
+      if (authentication !== false && req.calendarSession?.user?.role !== 'admin' &&
+          (apiKey || !current.serverUrl || validateUrl(current.serverUrl) !== serverUrl)) {
+        throw new HttpError(403, 'Nur Administratoren dürfen Immich-Zugangsdaten ändern');
+      }
       const key = resolveKey(current, serverUrl, apiKey);
       return { serverUrl, apiKey: key, groups, albumIds };
     });
@@ -283,6 +371,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
   });
 
   app.post('/api/test', async (req, res) => {
+    if (authentication !== false && req.calendarSession?.user?.role !== 'admin') throw new HttpError(403, 'Nur Administratoren dürfen die Immich-Verbindung testen');
     const body = req.body ?? {};
     const current = await store.read();
     const serverUrl = validateUrl(body.serverUrl ?? current.serverUrl);
@@ -318,8 +407,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
         seen++;
         allIds.add(person.id);
         if (typeof person.name !== 'string' || !person.name.trim()) continue;
-        if (typeof person.birthDate !== 'string' || !person.birthDate) continue;
-        people.set(person.id, { id: person.id, name: person.name, birthDate: person.birthDate });
+        people.set(person.id, { id: person.id, name: person.name, ...(typeof person.birthDate === 'string' && person.birthDate ? { birthDate: person.birthDate } : {}) });
         if (people.size > 50000) throw new HttpError(502, 'Immich people exceeded result limit');
       }
       const total = Number.isSafeInteger(data.total) && data.total >= 0 ? data.total : null;
@@ -344,7 +432,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     state.first.catch(() => {});
     fetchPeople(config, async (people, last) => {
       state.people = people;
-      if (last || !existing) await writeJson(peoplePath, { serverUrl, syncedAt: new Date().toISOString(), complete: last, people });
+      if (last || !existing) await writeJson(peoplePath, { serverUrl, syncedAt: new Date().toISOString(), complete: last, includesWithoutBirthday: true, people });
       settle.resolve();
     }).catch(error => {
       syncFailedAt = Date.now();
@@ -359,13 +447,13 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     return data && Array.isArray(data.people) && data.serverUrl === validateUrl(config.serverUrl) ? data : null;
   }
   const isComplete = data => Boolean(data) && data.complete !== false;
-  const needsRefresh = data => data.complete === false || !(Date.now() - Date.parse(data.syncedAt) < PEOPLE_TTL);
+  const needsRefresh = data => !data.includesWithoutBirthday || data.complete === false || !(Date.now() - Date.parse(data.syncedAt) < PEOPLE_TTL);
   // While a sync runs, people found so far are added to the stored copy.
-  function peopleResponse(cache) {
+  function peopleResponse(cache, includeWithoutBirthday = false) {
     const people = new Map((cache?.people ?? []).map(person => [person.id, person]));
     if (sync) for (const person of sync.people) people.set(person.id, person);
     return {
-      people: [...people.values()],
+      people: [...people.values()].filter(person => includeWithoutBirthday || person.birthDate),
       syncedAt: isComplete(cache) ? cache.syncedAt : null,
       syncing: Boolean(sync),
       complete: isComplete(cache),
@@ -384,7 +472,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
 
   // Served from the synchronised copy in the data directory. Immich is only queried for the first
   // sync, when the copy is outdated or incomplete (in the background) and on request.
-  app.get('/api/people', async (_req, res) => {
+  app.get('/api/people', async (req, res) => {
     const config = await store.read();
     requireConfigured(config);
     let cache = await cachedPeople(config);
@@ -395,14 +483,14 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
       await sync.first;
       cache = await cachedPeople(config);
     }
-    res.json(peopleResponse(cache));
+    res.json(peopleResponse(cache, req.query.all === 'true'));
   });
-  app.post('/api/people/sync', async (_req, res) => {
+  app.post('/api/people/sync', async (req, res) => {
     const config = await store.read();
     requireConfigured(config);
     const cache = await cachedPeople(config);
     await startSync(config, isComplete(cache) ? cache : null).first;
-    res.json(peopleResponse(await cachedPeople(config)));
+    res.json(peopleResponse(await cachedPeople(config), req.query.all === 'true'));
   });
   app.get('/api/albums', async (_req, res) => {
     const data = await jsonRequest(await store.read(), '/albums');
@@ -509,7 +597,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
       await response.body?.cancel().catch(() => {});
       throw new HttpError(502, 'Invalid image from Immich');
     }
-    res.set({ 'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400',
+    res.set({ 'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': authentication === false ? 'private, max-age=86400' : 'no-store',
       'Content-Security-Policy': "default-src 'none'; sandbox", 'Content-Disposition': 'inline' });
     if (!response.body) return res.end();
     await pipeline(Readable.fromWeb(response.body), res);

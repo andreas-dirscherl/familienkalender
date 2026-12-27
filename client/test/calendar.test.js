@@ -1,9 +1,63 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { birthday, birthdaysFor, findMonthPhotos, loadFamilyPhotos, rankAssets } from '../src/calendar.js'
+import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, rankAssets, schoolBreakFor } from '../src/calendar.js'
 
 const person = { id: 'a', name: 'Max', birthDate: '2000-02-29T00:00:00Z' }
 const relative = { id: 'b', name: 'Anna' }
+
+test('Bavarian public holidays use Easter and omit municipality-specific holidays unless selected', () => {
+  const holidays = bavarianHolidays(2027)
+  assert.equal(holidays.length, 12)
+  assert.equal(holidays.find((item) => item.name === 'Karfreitag').date, '2027-03-26')
+  assert.equal(holidays.find((item) => item.name === 'Ostermontag').date, '2027-03-29')
+  assert.equal(holidays.find((item) => item.name === 'Fronleichnam').date, '2027-05-27')
+  assert.ok(!holidays.some((item) => item.date === '2027-08-15'))
+  assert.deepEqual(bavarianHolidays(2028, { includeAssumption: true, includeAugsburg: true }).filter((item) => item.date.startsWith('2028-08')).map((item) => item.date), ['2028-08-08', '2028-08-15'])
+  assert.equal(bavarianHolidays(2028).find((item) => item.name === 'Ostermontag').date, '2028-04-17')
+})
+
+test('school breaks include the first date and exclude the calendar end date across years', () => {
+  const periods = [{ start: '2026-12-24', end: '2027-01-09', name: 'Weihnachtsferien' }]
+  assert.equal(schoolBreakFor(calendarDate(2027, 0, 1), periods).name, 'Weihnachtsferien')
+  assert.equal(schoolBreakFor('2027-01-08', periods).name, 'Weihnachtsferien')
+  assert.equal(schoolBreakFor('2027-01-09', periods), null)
+  assert.equal(schoolBreakFor('2026-12-23', periods), null)
+})
+
+test('annual and one-time events appear only on their observed dates', () => {
+  const annual = { date: '2020-02-29', annual: true }
+  const once = { date: '2024-02-29', annual: false }
+  assert.deepEqual(eventsFor([annual, once], 1, 29, 2024), [annual, once])
+  assert.deepEqual(eventsFor([annual, once], 1, 28, 2025), [annual])
+  assert.deepEqual(eventsFor([annual], 1, 28, 2019), [])
+})
+
+test('event photo search uses all linked people and does not search for unlinked events', async () => {
+  const calls = []
+  const search = async (ids) => { calls.push(ids); return [{ id: 'joint', isFavorite: true }] }
+  assert.equal((await findEventPhoto({ personIds: ['a', 'b'] }, search)).id, 'joint')
+  assert.equal(await findEventPhoto({ personIds: [] }, search), null)
+  assert.deepEqual(calls, [['a', 'b']])
+})
+
+test('dragging a covered photo moves the image with the pointer and clamps the crop', () => {
+  const start = { x: 50, y: 50 }
+  assert.deepEqual(movePhotoPosition(start, 25, 30, 100, 100, 200, 100), { x: 25, y: 50 })
+  assert.deepEqual(movePhotoPosition(start, -25, 0, 100, 100, 200, 100), { x: 75, y: 50 })
+  assert.deepEqual(movePhotoPosition(start, -100, 0, 100, 100, 200, 100), { x: 100, y: 50 })
+  assert.deepEqual(movePhotoPosition(start, 100, 0, 100, 100, 200, 100), { x: 0, y: 50 })
+  assert.deepEqual(movePhotoPosition(start, 0, -25, 100, 100, 100, 200), { x: 50, y: 75 })
+  assert.deepEqual(movePhotoPosition(start, 20, 20, 100, 100, 100, 100), start)
+  assert.deepEqual(movePhotoPosition(start, 20, 20, 100, 100, 0, 0), start)
+  assert.deepEqual(movePhotoPosition(start, 25, -25, 100, 100, 100, 100, 2), { x: 25, y: 75 })
+  assert.deepEqual(movePhotoPosition(start, 150, -150, 100, 100, 100, 100, 2), { x: 0, y: 100 })
+})
+
+test('legacy cover uses the first nonempty month and retains its crop', () => {
+  const months = [{ selected: [], positions: {} }, { selected: ['a'], positions: { a: { x: 20, y: 80 } } }]
+  assert.deepEqual(coverFromMonths(months), { selected: ['a'], positions: { a: { x: 20, y: 80 } } })
+  assert.deepEqual(coverFromMonths([]), { selected: [], positions: {} })
+})
 
 test('birthdays use the calendar date and exclude years before birth', () => {
   assert.deepEqual(birthday(person), { year: 2000, month: 1, day: 29 })

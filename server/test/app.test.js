@@ -23,6 +23,12 @@ test('calendar API', async t => {
   await mkdir(dist, { recursive: true });
   await writeFile(path.join(dist, 'index.html'), '<main>calendar</main>');
   const calls = [];
+  let schoolFeed = [
+    'BEGIN:VCALENDAR',
+    ...[['20261224', '20270109'], ['20270208', '20270213'], ['20270322', '20270403'], ['20270802', '20270914'], ['20271224', '20280108']].flatMap(([start, end]) =>
+      ['BEGIN:VEVENT', `DTSTART;VALUE=DATE:${start}`, `DTEND;VALUE=DATE:${end}`, 'SUMMARY:Ferien', 'END:VEVENT']),
+    'END:VCALENDAR',
+  ].join('\r\n');
   let badRemote = false;
   let peopleMode = 'default';
   let gate = null;
@@ -69,7 +75,8 @@ test('calendar API', async t => {
     }
   });
   const remoteUrl = await listen(remote);
-  const server = createServer(createApp({ dataDir: path.join(dir, 'data'),   distDir: dist, warmup: false }));
+  const server = createServer(createApp({ dataDir: path.join(dir, 'data'), distDir: dist, warmup: false, authentication: false,
+    schoolCalendarFetch: async () => new Response(schoolFeed, { status: 200 }) }));
   const base = await listen(server);
   t.after(async () => {
     await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => remote.close(resolve))]);
@@ -147,7 +154,7 @@ test('calendar API', async t => {
     peopleMode = 'default';
     assert.deepEqual((await people()).people, [one, two]);
     assert.equal(calls.length, before);
-    const restarted = createServer(createApp({ dataDir: path.join(dir, 'data'), distDir: dist, warmup: false }));
+    const restarted = createServer(createApp({ dataDir: path.join(dir, 'data'), distDir: dist, warmup: false, authentication: false }));
     const restartedBase = await listen(restarted);
     assert.deepEqual((await (await fetch(`${restartedBase}/api/people`)).json()).people, [one, two]);
     await new Promise(resolve => restarted.close(resolve));
@@ -157,6 +164,9 @@ test('calendar API', async t => {
     peopleMode = 'paginated';
     await call('/api/people/sync', 'POST');
     assert.deepEqual((await settled()).people, [one, two]);
+    assert.deepEqual((await (await call('/api/people?all=true')).json()).people, [
+      one, { id: p1.replace(/a/g, 'c'), name: 'No birthday' }, two,
+    ]);
     peopleMode = 'late-named';
     await call('/api/people/sync', 'POST');
     assert.deepEqual((await settled()).people, [one, two]);
@@ -222,6 +232,18 @@ test('calendar API', async t => {
     assert.equal((await call('/api/assets/search', 'POST', { personIds: [p1], months: [12] })).status, 400);
   });
 
+  await t.test('school holidays report valid, unavailable and malformed calendars', async () => {
+    const response = await call('/api/school-holidays?year=2027');
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).periods.length, 5);
+    assert.equal((await call('/api/school-holidays?year=2028')).status, 404);
+    assert.equal((await call('/api/school-holidays?year=invalid')).status, 400);
+    const previous = schoolFeed;
+    schoolFeed = 'not a calendar';
+    assert.equal((await call('/api/school-holidays?year=2027')).status, 502);
+    schoolFeed = previous;
+  });
+
   await t.test('drafts are stored on disk and can be listed, updated and deleted', async () => {
     const draft = {
       name: 'Kalender 2027',
@@ -245,6 +267,39 @@ test('calendar API', async t => {
     assert.equal(JSON.parse(await readFile(path.join(dir, 'data', 'drafts', `${created.id}.json`), 'utf8')).name, 'Neu');
     assert.equal((await call('/api/drafts', 'POST', { ...draft, months: [] })).status, 400);
     assert.equal((await call('/api/drafts', 'POST', { ...draft, name: ' ' })).status, 400);
+    const event = { id: randomUUID(), title: 'Hochzeitstag', date: '2020-02-29', annual: true, personIds: [p1, p2], photoId: asset1 };
+    response = await call(`/api/drafts/${created.id}`, 'PUT', { ...draft, events: [event] });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await (await call(`/api/drafts/${created.id}`)).json()).events, [event]);
+    assert.equal((await call('/api/drafts', 'POST', { ...draft, events: [{ ...event, date: '2021-02-29' }] })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...draft, events: [{ ...event, personIds: ['invalid'] }] })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...draft, events: [{ ...event, photoId: 3 }] })).status, 400);
+    const design = { ...draft,
+      options: { ...draft.options, layout: 'photo', color: 'clay', fontSize: 'large' },
+      cover: { selected: [asset2], positions: { [asset2]: { x: 25, y: 75, zoom: 2 } } },
+      months: draft.months.map((month, index) => index ? month : { ...month, positions: { [asset1]: { x: 20, y: 80, zoom: 1.5 } } }),
+    };
+    response = await call(`/api/drafts/${created.id}`, 'PUT', design);
+    assert.equal(response.status, 200);
+    const savedDesign = await (await call(`/api/drafts/${created.id}`)).json();
+    assert.deepEqual(savedDesign.options, design.options);
+    assert.deepEqual(savedDesign.cover, design.cover);
+    assert.deepEqual(savedDesign.months[0].positions, design.months[0].positions);
+    assert.equal((await call('/api/drafts', 'POST', { ...design, options: { ...design.options, layout: 'unknown' } })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...design, cover: { ...design.cover, positions: { [asset2]: { zoom: 3.1 } } } })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...design, months: [{ ...design.months[0], positions: { [asset1]: { zoom: 0.9 } } }, ...design.months.slice(1)] })).status, 400);
+    const schoolCalendar = await (await call('/api/school-holidays?year=2027')).json();
+    const withHolidays = { ...draft, options: { ...draft.options, showPublicHolidays: true, showSchoolHolidays: true, includeAssumption: false, includeAugsburg: true }, schoolCalendar };
+    response = await call(`/api/drafts/${created.id}`, 'PUT', withHolidays);
+    assert.equal(response.status, 200);
+    const savedHolidays = await (await call(`/api/drafts/${created.id}`)).json();
+    assert.deepEqual(savedHolidays.schoolCalendar, schoolCalendar);
+    assert.equal(savedHolidays.options.showPublicHolidays, true);
+    assert.equal(savedHolidays.options.includeAugsburg, true);
+    assert.equal((await call('/api/drafts', 'POST', { ...withHolidays, schoolCalendar: undefined })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...withHolidays, schoolCalendar: { ...schoolCalendar, year: 2028 } })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...withHolidays, schoolCalendar: { ...schoolCalendar, periods: schoolCalendar.periods.slice(1) } })).status, 400);
+    assert.equal((await call('/api/drafts', 'POST', { ...withHolidays, options: { ...withHolidays.options, showSchoolHolidays: 'yes' } })).status, 400);
     assert.equal((await call(`/api/drafts/${randomUUID()}`, 'PUT', draft)).status, 404);
     assert.equal((await call(`/api/drafts/${created.id}`, 'DELETE')).status, 200);
     assert.equal((await call(`/api/drafts/${created.id}`)).status, 404);

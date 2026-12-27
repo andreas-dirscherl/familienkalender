@@ -3,12 +3,80 @@ export function birthday(person) {
   return match ? { year: Number(match[1]), month: Number(match[2]) - 1, day: Number(match[3]) } : null
 }
 
+export function movePhotoPosition(position, deltaX, deltaY, width, height, imageWidth, imageHeight, zoom = 1) {
+  if (!width || !height || !imageWidth || !imageHeight) return position
+  const scale = Math.max(width / imageWidth, height / imageHeight) * zoom
+  const overflowX = Math.max(0, imageWidth * scale - width)
+  const overflowY = Math.max(0, imageHeight * scale - height)
+  const move = (value, delta, overflow) => overflow > 0.01
+    ? Math.max(0, Math.min(100, value - delta / overflow * 100))
+    : value
+  return { x: move(position.x, deltaX, overflowX), y: move(position.y, deltaY, overflowY) }
+}
+
+export function coverFromMonths(months) {
+  const first = months.find((month) => month.selected.length)
+  return first ? { selected: [...first.selected], positions: { ...first.positions } } : { selected: [], positions: {} }
+}
+
+export function calendarDate(year, month, day) {
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+export function bavarianHolidays(year, { includeAssumption = false, includeAugsburg = false } = {}) {
+  const a = year % 19
+  const b = Math.floor(year / 100)
+  const c = year % 100
+  const d = Math.floor(b / 4)
+  const e = b % 4
+  const f = Math.floor((b + 8) / 25)
+  const g = Math.floor((b - f + 1) / 3)
+  const h = (19 * a + b - d - g + 15) % 30
+  const i = Math.floor(c / 4)
+  const k = c % 4
+  const l = (32 + 2 * e + 2 * i - h - k) % 7
+  const m = Math.floor((a + 11 * h + 22 * l) / 451)
+  const month = Math.floor((h + l - 7 * m + 114) / 31)
+  const day = ((h + l - 7 * m + 114) % 31) + 1
+  const easter = Date.UTC(year, month - 1, day)
+  const fixed = (monthNumber, dayNumber, name) => ({ date: calendarDate(year, monthNumber - 1, dayNumber), name })
+  const relative = (days, name) => ({ date: new Date(easter + days * 86400000).toISOString().slice(0, 10), name })
+  return [
+    fixed(1, 1, 'Neujahr'), fixed(1, 6, 'Heilige Drei Könige'),
+    relative(-2, 'Karfreitag'), relative(1, 'Ostermontag'), fixed(5, 1, 'Tag der Arbeit'),
+    relative(39, 'Christi Himmelfahrt'), relative(50, 'Pfingstmontag'), relative(60, 'Fronleichnam'),
+    ...(includeAugsburg ? [fixed(8, 8, 'Augsburger Friedensfest')] : []),
+    ...(includeAssumption ? [fixed(8, 15, 'Mariä Himmelfahrt')] : []),
+    fixed(10, 3, 'Tag der Deutschen Einheit'), fixed(11, 1, 'Allerheiligen'),
+    fixed(12, 25, '1. Weihnachtstag'), fixed(12, 26, '2. Weihnachtstag'),
+  ].sort((a, b) => a.date.localeCompare(b.date))
+}
+
+export function schoolBreakFor(date, periods) {
+  return periods.find((period) => period.start <= date && date < period.end) || null
+}
+
 export function birthdaysFor(people, month, day, year) {
   return people.filter((person) => {
     const date = birthday(person)
     const observedDay = date?.month === 1 && date.day === 29 && new Date(year, 1, 29).getMonth() !== 1 ? 28 : date?.day
     return date && date.month === month && observedDay === day && year >= date.year
   })
+}
+
+export function eventsFor(events, month, day, year) {
+  return events.filter((event) => {
+    const date = birthday({ birthDate: event.date })
+    if (!date || date.year > year || (!event.annual && date.year !== year)) return false
+    const observedDay = date.month === 1 && date.day === 29 && new Date(year, 1, 29).getMonth() !== 1 ? 28 : date.day
+    return date.month === month && observedDay === day
+  })
+}
+
+export async function findEventPhoto(event, search) {
+  if (!event.personIds.length) return null
+  const results = rankAssets(await search(event.personIds))
+  return results[0] || null
 }
 
 function quality(asset) {

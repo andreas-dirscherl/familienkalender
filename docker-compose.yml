@@ -2,12 +2,16 @@ services:
   familienkalender:
     build: .
     ports:
-      - "${PORT:-3000}:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: 3000
       DATA_DIR: /app/data
       IMMICH_ALLOWED_HOSTS: "${IMMICH_ALLOWED_HOSTS:-}"
+      AUTH_PUBLIC_URL: "${AUTH_PUBLIC_URL:-}"
+      AUTH_SECRET: "${AUTH_SECRET:-}"
+      AUTH_SETUP_CODE: "${AUTH_SETUP_CODE:-}"
+      AUTH_TRUST_PROXY: "${AUTH_TRUST_PROXY:-}"
     volumes:
       - "${APPDATA_PATH:-./data}:/app/data"
     restart: unless-stopped
