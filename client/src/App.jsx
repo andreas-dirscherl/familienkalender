@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { birthday, birthdaysFor, EXTRA_PHOTOS, findMonthPhotos, loadFamilyPhotos } from './calendar.js'
 import './App.css'
 
@@ -8,6 +8,45 @@ const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'A
 const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
 const GROUPS = ['Familie', 'Weitere Familie', 'Freunde']
 const initialOptions = { year: new Date().getFullYear() + 1, format: 'A4', orientation: 'portrait', cover: true, count: 3 }
+
+function Icon({ name }) {
+  const paths = {
+    settings: <><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.8.65l-.05.07h-3.2l-.02-.08a1.7 1.7 0 0 0-1.63-1.2 1.7 1.7 0 0 0-1.63 1.2l-.02.08h-3.2l-.05-.07a1.7 1.7 0 0 0-1.8-.65l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 3.44 15l-.08-.03v-3.2l.08-.03a1.7 1.7 0 0 0 .65-1.8l-.02-.08 1.6-2.77.08.02a1.7 1.7 0 0 0 1.8-.65l.05-.07h3.2l.02.08a1.7 1.7 0 0 0 3.26 0l.02-.08h3.2l.05.07a1.7 1.7 0 0 0 1.8.65l.08-.02 1.6 2.77-.06.06a1.7 1.7 0 0 0 .34 1.87l.08.03v3.2l-.08.03Z" transform="translate(0 -1)" /></>,
+    moon: <path d="M20 14.2A8.3 8.3 0 0 1 9.8 4 8.3 8.3 0 1 0 20 14.2Z" />,
+    sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" /></>,
+    download: <><path d="M12 3v12m-4-4 4 4 4-4" /><path d="M5 17v3h14v-3" /></>,
+    arrow: <><path d="M4 12h16" /><path d="m14 6 6 6-6 6" /></>,
+    left: <path d="m15 18-6-6 6-6" />,
+    right: <path d="m9 18 6-6-6-6" />,
+    refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.5 9a7 7 0 0 1 12-2L20 12M4 12l2.5 5a7 7 0 0 0 12-2" /></>,
+    save: <><path d="M5 3h12l3 3v14H4V3h1Z" /><path d="M8 3v6h8V3M8 20v-7h8v7" /></>,
+    image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8" cy="9" r="1.5" /><path d="m4 18 5-5 3 3 3-4 5 6" /></>,
+    close: <path d="M6 6l12 12M18 6 6 18" />,
+  }
+  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
+}
+
+function CalendarIllustration() {
+  return <svg className="hero-art" viewBox="0 0 450 370" fill="none" aria-hidden="true">
+    <path d="M70 285c-30-42-25-103 6-146C113 88 167 60 230 62c66 2 133 38 150 100 19 69-22 135-84 158-73 27-180 25-226-35Z" fill="#DFE9D9" />
+    <path d="M67 244c17-17 30-42 32-68m-17 48c-12-5-18-14-18-25m28 6c3-14 11-22 22-26M355 119c-4-20-15-35-32-46m27 28c10-9 13-19 10-29m-20 14c-11-3-18-10-21-19" stroke="#799A80" strokeWidth="3" strokeLinecap="round" />
+    <rect x="125" y="48" width="218" height="278" rx="12" fill="#2D4E40" transform="rotate(7 125 48)" />
+    <rect x="104" y="37" width="218" height="278" rx="12" fill="#FFFDF8" stroke="#D8E0D4" strokeWidth="2" transform="rotate(-5 104 37)" />
+    <g transform="rotate(-5 213 177)">
+      <path d="M104 92h218" stroke="#E8EDE5" strokeWidth="2" />
+      <path d="M153 43v18m120-18v18" stroke="#456B54" strokeWidth="7" strokeLinecap="round" />
+      <rect x="125" y="109" width="176" height="102" rx="5" fill="#D5E4D7" />
+      <circle cx="261" cy="135" r="13" fill="#DA9A75" />
+      <path d="m125 196 51-47 41 37 26-21 58 38v8H125v-15Z" fill="#91B29A" />
+      <path d="M125 204c30-20 58-19 86-5 32 16 59 12 90-3v15H125v-7Z" fill="#527C61" />
+      <path d="M127 232h21m14 0h21m14 0h21m14 0h21m14 0h21M127 251h21m14 0h21m14 0h21m14 0h21m14 0h21M127 270h21m14 0h21m14 0h21m14 0h21m14 0h21" stroke="#D5DED4" strokeWidth="4" strokeLinecap="round" />
+      <circle cx="208" cy="251" r="12" stroke="#C77C62" strokeWidth="2" />
+    </g>
+    <circle cx="356" cy="249" r="38" fill="#F0CFBA" />
+    <path d="M356 264s-16-9-16-19a8 8 0 0 1 16-2 8 8 0 0 1 16 2c0 10-16 19-16 19Z" fill="#A85F4C" />
+    <path d="M88 115h17m-8.5-8.5v17M345 45h14m-7-7v14" stroke="#C77C62" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+}
 
 async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, {
@@ -95,7 +134,7 @@ function Settings({ config, onClose, onSaved, onboarding = false }) {
     }
   }
   return <div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <div className="modal-heading"><div><span className="eyebrow">{onboarding ? 'WILLKOMMEN' : 'EINSTELLUNGEN'}</span><h2 id="settings-title">Mit Immich verbinden</h2></div>{!onboarding && <button className="icon-button" onClick={onClose} aria-label="Schließen">×</button>}</div>
+    <div className="modal-heading"><div><span className="eyebrow">{onboarding ? 'Willkommen' : 'Einstellungen'}</span><h2 id="settings-title">Mit Immich verbinden</h2></div>{!onboarding && <button className="icon-button" onClick={onClose} aria-label="Schließen"><Icon name="close" /></button>}</div>
     <p>Verbinde deinen Kalender mit deiner eigenen Immich-Instanz. Dein API-Key bleibt auf dem Server.</p>
     <label>Immich-Server-URL<input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="http://immich:2283" type="url" /></label>
     <label>API-Key<input value={key} onChange={(event) => setKey(event.target.value)} type="password" autoComplete="new-password" placeholder={config.configured ? 'Bei neuer Server-URL erneut eingeben' : 'Dein Immich API-Key'} /></label>
@@ -133,7 +172,7 @@ function AlbumPicker({ albums, selectedIds, loading, onToggle, onClear }) {
         const checked = selectedIds.includes(album.id)
         return <label className={`album-card ${checked ? 'selected' : ''}`} key={album.id}>
           <input type="checkbox" checked={checked} onChange={(event) => onToggle(album.id, event.target.checked)} />
-          {album.albumThumbnailAssetId ? <img src={`/api/assets/${encodeURIComponent(album.albumThumbnailAssetId)}/thumbnail`} loading="lazy" alt="" /> : <span className="album-placeholder" aria-hidden="true">▣</span>}
+          {album.albumThumbnailAssetId ? <img src={`/api/assets/${encodeURIComponent(album.albumThumbnailAssetId)}/thumbnail`} loading="lazy" alt="" /> : <span className="album-placeholder"><Icon name="image" /></span>}
           <span className="album-name"><strong>{album.albumName || 'Ohne Namen'}</strong>{Number.isInteger(album.assetCount) && <small>{album.assetCount} {album.assetCount === 1 ? 'Element' : 'Elemente'}</small>}</span>
           <span className="album-check" aria-hidden="true">{checked ? '✓' : ''}</span>
         </label>
@@ -186,13 +225,14 @@ function PeopleBoard({ people, groups, loading, saving, syncedAt, syncing, compl
   return <div className="card people-board">
     <h2>Personen {saving && <span className="count">speichert …</span>}</h2>
     <p>Es werden nur Personen mit Geburtstag in Immich angezeigt. Ziehe Personen in eine Gruppe – nur zugeordnete Personen erscheinen im Kalender. Die Zuordnung wird automatisch gespeichert.</p>
-    <div className="sync-bar"><span>{syncing ? `Weitere Personen werden aus Immich nachgeladen … (${people.length} mit Geburtstag gefunden)` : !complete ? 'Die Synchronisation mit Immich ist unvollständig – bitte erneut synchronisieren.' : syncedAt ? `Zuletzt mit Immich synchronisiert: ${formatDateTime(syncedAt)}` : 'Noch nicht mit Immich synchronisiert.'}</span><button className="secondary" disabled={syncing || loading} onClick={onSync}>{syncing ? 'Synchronisiere …' : '↻ Neu synchronisieren'}</button></div>
+    <div className="sync-bar"><span>{syncing ? `Weitere Personen werden aus Immich nachgeladen … (${people.length} mit Geburtstag gefunden)` : !complete ? 'Die Synchronisation mit Immich ist unvollständig – bitte erneut synchronisieren.' : syncedAt ? `Zuletzt mit Immich synchronisiert: ${formatDateTime(syncedAt)}` : 'Noch nicht mit Immich synchronisiert.'}</span><button className="secondary" disabled={syncing || loading} onClick={onSync}><Icon name="refresh" />{syncing ? 'Synchronisiere …' : 'Neu synchronisieren'}</button></div>
     {zone('pool', 'Zur Auswahl', loading || syncing ? 'Personen werden aus Immich geladen …' : people.length ? 'Keine Person passt zur Suche.' : 'Keine Personen mit Geburtstag gefunden.')}
     <div className="group-zones">{GROUPS.map((group) => zone(group, group, 'Hierher ziehen'))}</div>
   </div>
 }
 
 export default function App() {
+  const reducedMotion = useReducedMotion()
   const [config, setConfig] = useState(null)
   const [people, setPeople] = useState([])
   const [albums, setAlbums] = useState([])
@@ -451,32 +491,32 @@ export default function App() {
   const nav = ['Start', 'Personen & Alben', 'Kalender', 'Vorschau']
 
   return <div className="app">
-    <header className="topbar no-print"><button className="brand" onClick={() => setStep(0)}><img className="brand-icon" src="/icon.svg" alt="" /><span>familien<span>kalender</span></span></button><div className="top-actions">{installEvent && <button className="secondary" onClick={installApp}>⤓ <span>App installieren</span></button>}<button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label="Farbschema wechseln">{theme === 'light' ? '☾' : '☀'}</button><button className="secondary" onClick={() => setSettings(true)}>⚙ <span>Einstellungen</span></button></div></header>
+    <header className="topbar no-print"><button className="brand" onClick={() => setStep(0)}><img className="brand-icon" src="/icon.svg" alt="" /><span>familien<span>kalender</span></span></button><div className="top-actions">{installEvent && <button className="secondary" onClick={installApp} aria-label="App installieren"><Icon name="download" /><span>App installieren</span></button>}<button className="icon-button" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={theme === 'light' ? 'Dunkles Farbschema aktivieren' : 'Helles Farbschema aktivieren'}><Icon name={theme === 'light' ? 'moon' : 'sun'} /></button><button className="secondary" onClick={() => setSettings(true)} aria-label="Einstellungen"><Icon name="settings" /><span>Einstellungen</span></button></div></header>
     <main className="workspace no-print">
-      <nav className="steps" aria-label="Kalender erstellen">{nav.map((label, index) => <button key={label} className={index === step ? 'active' : ''} disabled={index === 3 && !generated} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>
+      <nav className="steps" aria-label="Kalender erstellen">{nav.map((label, index) => <button key={label} className={index === step ? 'active' : ''} aria-current={index === step ? 'step' : undefined} disabled={index === 3 && !generated} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>
       {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Meldung schließen">×</button></div>}
       {notice && <div className="notice" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Meldung schließen">×</button></div>}
-      <AnimatePresence mode="wait"><motion.section key={step} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.18 }}>
-        {step === 0 && <><div className="hero"><span className="eyebrow">MOMENTE, DIE BLEIBEN</span><h1>Ein Jahr voller<br /><em>Erinnerungen.</em></h1><p>Gestalte einen persönlichen Kalender mit deinen Lieblingsmenschen und Fotos – direkt aus deiner Immich-Mediathek.</p><button className="primary large" onClick={() => setStep(1)}>Kalender gestalten <span>→</span></button><div className="hero-notes"><span>✦ Persönlich</span><span>◷ Für jedes Jahr</span><span>⌂ Selbst gehostet</span></div></div>
+      <AnimatePresence mode="wait"><motion.section key={step} initial={reducedMotion ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={reducedMotion ? undefined : { opacity: 0, y: -8 }} transition={{ duration: reducedMotion ? 0 : 0.18 }}>
+        {step === 0 && <><div className="hero"><div className="hero-copy"><span className="hero-label">Dein persönlicher Fotokalender</span><h1>Die schönsten Tage <span>im Blick.</span></h1><p>Gestalte einen Geburtstagskalender mit den Menschen und Erinnerungen, die dir wichtig sind – direkt aus deiner Immich-Mediathek.</p><button className="primary large" onClick={() => setStep(1)}>Kalender gestalten <Icon name="arrow" /></button><div className="hero-notes"><span>Für deine Lieblingsmenschen</span><span>Mit deinen eigenen Fotos</span></div></div><div className="hero-visual"><CalendarIllustration /></div></div>
           <div className="card drafts"><div className="drafts-heading"><h2>Entwürfe <span className="count">{drafts.length}</span></h2><button className="secondary" onClick={newCalendar}>+ Neuer Kalender</button></div>
             {drafts.length ? <div className="draft-list">{drafts.map((draft) => <div className={`draft-row ${draft.id === draftId ? 'active' : ''}`} key={draft.id}><div className="person-info"><strong>{draft.name}</strong><small>Kalender {draft.year} · zuletzt bearbeitet {formatDateTime(draft.updatedAt)}{draft.id === draftId ? ' · geöffnet' : ''}</small></div><button className="primary" onClick={() => openDraft(draft.id)}>Weiter bearbeiten</button><button className="secondary" onClick={() => deleteDraft(draft)} aria-label={`Entwurf ${draft.name} löschen`}>Löschen</button></div>)}</div> : <p>Noch keine Entwürfe. Jeder erstellte Kalender wird automatisch als Entwurf gespeichert und kann hier später weiterbearbeitet werden.</p>}
           </div></>}
-        {step === 1 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 01</span><h1>Deine Menschen</h1><p>Ordne Personen einer Gruppe zu und wähle auf Wunsch Alben als Fotoquelle.</p></div></div>
+        {step === 1 && <><div className="section-heading"><div><span className="eyebrow">Personen & Alben</span><h1>Deine Menschen</h1><p>Ordne Personen einer Gruppe zu und wähle auf Wunsch Alben als Fotoquelle.</p></div></div>
           <PeopleBoard people={people} groups={config?.groups || {}} loading={loadingLists} saving={saving} syncedAt={syncedAt} syncing={peopleSyncing} complete={peopleComplete} onSync={syncPeople} onAssign={assignPerson} />
-          <AlbumPicker albums={albums} selectedIds={config?.albumIds || []} loading={loadingLists} onToggle={toggleAlbum} onClear={() => updateConfig({ albumIds: [] })} /><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" onClick={() => setStep(2)}>Weiter zum Kalender →</button></div></>}
-        {step === 2 && <><div className="section-heading"><div><span className="eyebrow">SCHRITT 02</span><h1>Dein Kalender</h1><p>Wähle das passende Format für deine Erinnerungen.</p></div></div><div className="card options-grid">
+          <AlbumPicker albums={albums} selectedIds={config?.albumIds || []} loading={loadingLists} onToggle={toggleAlbum} onClear={() => updateConfig({ albumIds: [] })} /><div className="bottom-actions"><button className="secondary" onClick={() => setStep(0)}>Zurück</button><button className="primary" onClick={() => setStep(2)}>Weiter zum Kalender <Icon name="arrow" /></button></div></>}
+        {step === 2 && <><div className="section-heading"><div><span className="eyebrow">Kalender gestalten</span><h1>Dein Kalender</h1><p>Wähle das passende Format für deine Erinnerungen.</p></div></div><div className="card options-grid">
           <label>Kalenderjahr<input type="number" min="1900" max="9999" value={options.year} onChange={(event) => { setOptions({ ...options, year: Number(event.target.value) }); setGenerated(false) }} /></label>
           <label>Papierformat<select value={options.format} onChange={(event) => { setOptions({ ...options, format: event.target.value }); setGenerated(false) }}><option>A4</option><option>A5</option></select></label>
           <label>Ausrichtung<select value={options.orientation} onChange={(event) => { setOptions({ ...options, orientation: event.target.value }); setGenerated(false) }}><option value="portrait">Hochformat</option><option value="landscape">Querformat</option></select></label>
           <label>Fotos pro Monat<select value={options.count} onChange={(event) => { setOptions({ ...options, count: Number(event.target.value) }); setGenerated(false) }}>{[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
-          <label className="check-label"><input type="checkbox" checked={options.cover} onChange={(event) => { setOptions({ ...options, cover: event.target.checked }); setGenerated(false) }} /> Deckblatt hinzufügen</label></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? `Fotos werden gesucht … (${progress}/12)` : 'Vorschau erstellen →'}</button></div></>}
-        {step === 3 && <><div className="section-heading preview-heading"><div><span className="eyebrow">SCHRITT 03</span><h1>Deine Vorschau</h1><p>Gestalte jeden Monat und drucke anschließend deinen Kalender.</p></div><button className="primary" disabled={printing} onClick={printCalendar}>{printing ? 'Bilder werden geladen …' : '↓ Drucken / PDF speichern'}</button></div>
-          <div className="card draft-bar"><label>Entwurf<input value={draftName} maxLength={100} placeholder={`Kalender ${options.year}`} onChange={(event) => { setDraftName(event.target.value); touch() }} /></label><button className="secondary" disabled={draftState === 'saving'} onClick={saveDraft}>{draftState === 'saving' ? 'Speichert …' : '💾 Entwurf speichern'}</button><span className="hint">{draftId ? (draftState === 'saving' ? 'Änderungen werden gespeichert …' : 'Änderungen werden automatisch im Entwurf gespeichert.') : 'Noch nicht als Entwurf gespeichert.'}</span></div>
-          <div className="preview-toolbar"><button className="secondary" onClick={() => { setMonth((month + 11) % 12); setEditing(null) }}>←</button><strong>{MONTHS[month]} {options.year}</strong><button className="secondary" onClick={() => { setMonth((month + 1) % 12); setEditing(null) }}>→</button></div>
+          <label className="check-label"><input type="checkbox" checked={options.cover} onChange={(event) => { setOptions({ ...options, cover: event.target.checked }); setGenerated(false) }} /> Deckblatt hinzufügen</label></div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? `Fotos werden gesucht … (${progress}/12)` : 'Vorschau erstellen'}{!busy && <Icon name="arrow" />}</button></div></>}
+        {step === 3 && <><div className="section-heading preview-heading"><div><span className="eyebrow">Kalender prüfen</span><h1>Deine Vorschau</h1><p>Gestalte jeden Monat und drucke anschließend deinen Kalender.</p></div><button className="primary" disabled={printing} onClick={printCalendar}><Icon name="download" />{printing ? 'Bilder werden geladen …' : 'Drucken / PDF speichern'}</button></div>
+          <div className="card draft-bar"><label>Entwurf<input value={draftName} maxLength={100} placeholder={`Kalender ${options.year}`} onChange={(event) => { setDraftName(event.target.value); touch() }} /></label><button className="secondary" disabled={draftState === 'saving'} onClick={saveDraft}><Icon name="save" />{draftState === 'saving' ? 'Speichert …' : 'Entwurf speichern'}</button><span className="hint">{draftId ? (draftState === 'saving' ? 'Änderungen werden gespeichert …' : 'Änderungen werden automatisch im Entwurf gespeichert.') : 'Noch nicht als Entwurf gespeichert.'}</span></div>
+          <div className="preview-toolbar"><button className="secondary" aria-label="Vorheriger Monat" onClick={() => { setMonth((month + 11) % 12); setEditing(null) }}><Icon name="left" /></button><strong>{MONTHS[month]} {options.year}</strong><button className="secondary" aria-label="Nächster Monat" onClick={() => { setMonth((month + 1) % 12); setEditing(null) }}><Icon name="right" /></button></div>
           <div className={`preview-layout ${options.orientation}`}><div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage month={month} options={options} people={calendarPeople} photos={photos} positions={positions[month]} onDropPhoto={dropPhoto} /></div>
             <div className="card candidates"><h2>Weitere Fotos für {MONTHS[month]} <span className="count">{candidates.length}</span></h2><p>Ziehe ein Foto auf ein Bild im Kalender, um es zu ersetzen{photos.length < options.count ? ' oder auf die Seite, um es hinzuzufügen' : ''}. Ein Klick ersetzt das unten ausgewählte Foto.</p>
               <div className="suggestions">{candidates.map((photo) => <div className="candidate" role="button" tabIndex={0} key={photo.id} draggable onDragStart={(event) => { event.dataTransfer.setData(PHOTO_DRAG, photo.id); event.dataTransfer.effectAllowed = 'copy' }} onClick={() => pickCandidate(photo)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pickCandidate(photo) } }} aria-label="Dieses Foto verwenden"><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} loading="lazy" draggable={false} alt="" /></div>)}{!candidates.length && <p>Keine weiteren Fotos für diesen Monat gefunden.</p>}</div></div></div>
-          <div className="card"><h2>Fotos bearbeiten</h2><p>Wähle ein Foto aus, um den Bildausschnitt anzupassen oder es auszutauschen.</p><div className="photo-editor">{photos.map((photo, index) => <div className="edit-photo" key={photo.id}><button onClick={() => setEditing(index)} aria-label={`Foto ${index + 1} bearbeiten`}><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button><button className="secondary" onClick={() => shufflePhoto(index)}>↻ Würfeln</button></div>)}{!photos.length && <p>Keine passenden Fotos gefunden. Prüfe Geburtstage, Familien-Zuordnung und Album-Auswahl.</p>}</div>
+          <div className="card"><h2>Fotos bearbeiten</h2><p>Wähle ein Foto aus, um den Bildausschnitt anzupassen oder es auszutauschen.</p><div className="photo-editor">{photos.map((photo, index) => <div className="edit-photo" key={photo.id}><button onClick={() => setEditing(index)} aria-label={`Foto ${index + 1} bearbeiten`}><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button><button className="secondary" onClick={() => shufflePhoto(index)}><Icon name="refresh" /> Würfeln</button></div>)}{!photos.length && <p>Keine passenden Fotos gefunden. Prüfe Geburtstage, Familien-Zuordnung und Album-Auswahl.</p>}</div>
             {selectedPhoto && <div className="edit-panel"><h3>Foto {editing + 1} anpassen</h3>{['x', 'y'].map((axis) => <label key={axis}>{axis === 'x' ? 'Horizontal' : 'Vertikal'}<input type="range" min="0" max="100" value={positions[month]?.[selectedPhoto.id]?.[axis] ?? 50} onChange={(event) => { setPositions({ ...positions, [month]: { ...positions[month], [selectedPhoto.id]: { ...positions[month]?.[selectedPhoto.id], [axis]: Number(event.target.value) } } }); touch() }} /></label>)}</div>}
           </div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Kalender ändern</button><span className="hint">Im Druckdialog „Als PDF speichern“ wählen. Kopf- und Fußzeilen deaktivieren.</span></div></>}
       </motion.section></AnimatePresence>
