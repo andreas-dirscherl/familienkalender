@@ -322,7 +322,7 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
   });
   if (authentication !== false) {
     const router = express.Router();
-    const ready = createAuthentication({ dataDir, origin: process.env.AUTH_PUBLIC_URL, secret: process.env.AUTH_SECRET,
+    const ready = createAuthentication({ dataDir, origin: process.env.AUTH_PUBLIC_URL, localOrigin: process.env.AUTH_HTTP_URL, secret: process.env.AUTH_SECRET,
       setupCode: process.env.AUTH_SETUP_CODE, ...authentication })
       .then(auth => { auth.mount(router); return auth; })
       .catch(error => { console.error('Authentifizierung konnte nicht gestartet werden:', error.message); return null; });

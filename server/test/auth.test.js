@@ -1,26 +1,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createOTP } from '@better-auth/utils/otp';
 import { base32 } from '@better-auth/utils/base32';
 import { createApp } from '../src/app.js';
+import { createAuthentication } from '../src/auth.js';
 
 const origin = 'http://localhost:3000';
 const setupCode = 'test-setup-code-with-more-than-32-characters';
 const password = 'a-long-test-password-123';
 const options = { origin, secret: 'a-test-secret-with-more-than-32-characters', setupCode, allowInsecure: true };
 
-function browser(base, ip) {
+function browser(base, ip, requestOrigin = origin) {
   const cookies = new Map();
   return async (route, method = 'GET', body, extraHeaders = {}) => {
-    const response = await fetch(base + route, {
-      method,
-      headers: { origin, 'content-type': 'application/json', 'x-forwarded-for': ip,
-        cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join('; '), ...extraHeaders },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    const response = await new Promise((resolve, reject) => {
+      const req = request(base + route, { method,
+        headers: { origin: requestOrigin, host: new URL(requestOrigin).host, 'content-type': 'application/json', 'x-forwarded-for': ip,
+          cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join('; '), ...extraHeaders } }, res => {
+        let content = '';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { content += chunk; });
+        res.on('end', () => {
+          const headers = new Headers();
+          for (let i = 0; i < res.rawHeaders.length; i += 2) headers.append(res.rawHeaders[i], res.rawHeaders[i + 1]);
+          resolve({ status: res.statusCode, body: JSON.parse(content), headers });
+        });
+        res.on('error', reject);
+      });
+      req.on('error', reject);
+      req.end(body === undefined ? undefined : JSON.stringify(body));
     });
     for (const header of response.headers.getSetCookie()) {
       const [pair] = header.split(';');
@@ -30,7 +42,7 @@ function browser(base, ip) {
       if (value) cookies.set(name, value);
       else cookies.delete(name);
     }
-    return { status: response.status, body: await response.json(), headers: response.headers };
+    return response;
   };
 }
 
@@ -171,7 +183,7 @@ test('authentication protects calendars and limits fully verified sessions', asy
   assert.equal((await survivor('/api/account/users')).body.filter(account => account.role === 'admin').length, 1);
 });
 
-test('HTTPS proxy trust and bootstrap concurrency are enforced', async t => {
+test('public HTTPS origin works behind a proxy without trusting forwarded headers', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'familienkalender-proxy-test-'));
   const app = createApp({ dataDir: dir, warmup: false, authentication: { ...options, origin: 'https://calendar.example.test', allowInsecure: false } });
   const server = createServer(app);
@@ -183,9 +195,8 @@ test('HTTPS proxy trust and bootstrap concurrency are enforced', async t => {
     await rm(dir, { recursive: true, force: true });
   });
   const request = (route, init = {}) => fetch(base + route, init);
-  assert.equal((await request('/api/account/status', { headers: { 'x-forwarded-proto': 'https' } })).status, 426);
-  app.set('trust proxy', '127.0.0.1');
   assert.equal((await request('/api/account/status', { headers: { 'x-forwarded-proto': 'https' } })).status, 200);
+  assert.equal((await request('/api/account/status')).status, 200);
   const bootstrap = email => request('/api/account/bootstrap', {
     method: 'POST',
     headers: { 'x-forwarded-proto': 'https', origin: 'https://calendar.example.test', 'content-type': 'application/json' },
@@ -193,4 +204,60 @@ test('HTTPS proxy trust and bootstrap concurrency are enforced', async t => {
   });
   const results = await Promise.all([bootstrap('first@example.test'), bootstrap('second@example.test')]);
   assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
+});
+
+test('optional HTTP origin supports a separate 2FA login without weakening HTTPS cookies or origin checks', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'familienkalender-dual-origin-test-'));
+  const publicOrigin = 'https://calendar.example.test';
+  const localOrigin = 'http://192.168.10.20:30003';
+  const app = createApp({ dataDir: dir, warmup: false, authentication: { ...options, origin: publicOrigin, localOrigin, allowInsecure: false } });
+  const server = createServer(app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await app.locals.closeAuthentication();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const local = browser(base, '192.0.2.1', localOrigin);
+  const secure = browser(base, '192.0.2.2', publicOrigin);
+  const bootstrap = await local('/api/account/bootstrap', 'POST',
+    { code: setupCode, email: 'admin@example.test', name: 'Admin', password });
+  assert.equal(bootstrap.status, 201, JSON.stringify(bootstrap.body));
+  const firstLogin = await login(local);
+  assert.equal(firstLogin.status, 200, JSON.stringify(firstLogin.body));
+  assert.ok(firstLogin.headers.getSetCookie().some(cookie => cookie.startsWith('better-auth.session_token=') && !/;\s*secure/i.test(cookie)));
+  assert.equal((await local('/api/config')).status, 403);
+  const { otp } = await setupTotp(local);
+  assert.equal((await local('/api/account/admit', 'POST', {})).status, 200);
+  assert.equal((await local('/api/config')).status, 200);
+  assert.equal((await local('/api/account/users', 'POST',
+    { email: 'user@example.test', name: 'User', password, role: 'user' })).status, 201);
+  assert.equal((await secure('/api/config')).status, 401);
+  const signIn = await login(secure);
+  assert.equal(signIn.body.twoFactorRedirect, true, JSON.stringify(signIn.body));
+  const confirmed = await secure('/api/auth/two-factor/verify-totp', 'POST', { code: await otp() });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  assert.ok(confirmed.headers.getSetCookie().some(cookie => cookie.startsWith('__Secure-better-auth.session_token=') && /;\s*secure/i.test(cookie)));
+  assert.equal((await secure('/api/account/admit', 'POST', {})).status, 200);
+  assert.equal((await secure('/api/config')).status, 200);
+  assert.equal((await local('/api/account/admit', 'POST', {}, { origin: publicOrigin })).status, 403);
+  assert.equal((await secure('/api/account/admit', 'POST', {}, { origin: localOrigin })).status, 403);
+  assert.equal((await local('/api/account/admit', 'POST', {}, { origin: 'https://attacker.example' })).status, 403);
+  assert.equal((await local('/api/account/sessions')).body.length, 2);
+  const account = (await local('/api/account/users')).body.find(user => user.email === 'user@example.test');
+  assert.equal((await local(`/api/account/users/${account.id}`, 'DELETE')).status, 200);
+  assert.equal((await local('/api/auth/sign-out', 'POST', {})).status, 200);
+  assert.equal((await local('/api/config')).status, 401);
+  assert.equal((await login(local)).body.twoFactorRedirect, true);
+  assert.equal((await local('/api/auth/two-factor/verify-totp', 'POST', { code: await otp() })).status, 200);
+  assert.equal((await local('/api/account/admit', 'POST', {})).status, 200);
+  assert.equal((await local('/api/config')).status, 200);
+});
+
+test('HTTP fallback only accepts an exact private IPv4 origin', async () => {
+  for (const localOrigin of ['http://example.test', 'http://8.8.8.8:30003', 'https://192.168.1.1', 'http://192.168.1.1/path']) {
+    await assert.rejects(createAuthentication({ ...options, origin: 'https://calendar.example.test', allowInsecure: false, localOrigin }),
+      /AUTH_HTTP_URL/);
+  }
 });

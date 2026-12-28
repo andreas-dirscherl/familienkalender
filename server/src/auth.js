@@ -1,6 +1,7 @@
 import { mkdir, chmod } from 'node:fs/promises';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { betterAuth } from 'better-auth';
 import { createAuthMiddleware, APIError } from 'better-auth/api';
@@ -43,10 +44,20 @@ function validSubscription(value) {
   }
 }
 
-export async function createAuthentication({ dataDir, origin, secret, setupCode, allowInsecure = false, sendPush = webPush.sendNotification }) {
+export async function createAuthentication({ dataDir, origin, localOrigin, secret, setupCode, allowInsecure = false, sendPush = webPush.sendNotification }) {
   if (!origin || !secret || secret.length < 32) throw new Error('AUTH_PUBLIC_URL und ein AUTH_SECRET mit mindestens 32 Zeichen sind erforderlich.');
   const url = new URL(origin);
   if (url.origin !== origin || (!allowInsecure && url.protocol !== 'https:')) throw new Error('AUTH_PUBLIC_URL muss eine HTTPS-Origin ohne Pfad sein.');
+  let localUrl;
+  if (localOrigin) {
+    localUrl = new URL(localOrigin);
+    const parts = localUrl.hostname.split('.').map(Number);
+    const privateAddress = isIP(localUrl.hostname) === 4 && (parts[0] === 10 || parts[0] === 127 ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) || (parts[0] === 192 && parts[1] === 168));
+    if (localUrl.origin !== localOrigin || localUrl.protocol !== 'http:' || !privateAddress || localUrl.host === url.host) {
+      throw new Error('AUTH_HTTP_URL muss eine separate HTTP-Origin mit privater IPv4-Adresse ohne Pfad sein.');
+    }
+  }
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const filename = path.join(dataDir, 'auth.sqlite');
   const db = new DatabaseSync(filename);
@@ -66,13 +77,13 @@ export async function createAuthentication({ dataDir, origin, secret, setupCode,
     }));
     if (results.some(result => result.status === 'rejected')) console.error('Eine Anmeldebenachrichtigung konnte nicht zugestellt werden.');
   };
-  const auth = betterAuth({
+  const makeAuth = (baseURL, useSecureCookies) => betterAuth({
     appName: 'Familienkalender',
-    baseURL: origin,
+    baseURL,
     secret,
     database: db,
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 14, maxPasswordLength: 128 },
-    advanced: { useSecureCookies: !allowInsecure, ipAddress: { ipAddressHeaders: ['x-calendar-client-ip'] } },
+    advanced: { useSecureCookies, ipAddress: { ipAddressHeaders: ['x-calendar-client-ip'] } },
     rateLimit: { enabled: true, storage: 'database', window: 60, max: 120,
       customRules: { '/sign-in/email': { window: 60, max: 5 }, '/two-factor/*': { window: 60, max: 8 } } },
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 12, cookieCache: { enabled: false } },
@@ -115,6 +126,8 @@ export async function createAuthentication({ dataDir, origin, secret, setupCode,
       }),
     },
   });
+  const auth = makeAuth(origin, !allowInsecure);
+  const localAuth = localUrl ? makeAuth(localOrigin, false) : null;
   await (await getMigrations(auth.options)).runMigrations();
   db.exec(`CREATE TABLE IF NOT EXISTS verified_session (sessionId TEXT PRIMARY KEY, userId TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS approved_session (sessionId TEXT PRIMARY KEY, userId TEXT NOT NULL);
@@ -130,8 +143,10 @@ export async function createAuthentication({ dataDir, origin, secret, setupCode,
     db.prepare("INSERT INTO app_secret (key,value) VALUES ('vapid',?)").run(JSON.stringify(pushDetails));
   }
   const handler = toNodeHandler(auth);
+  const localHandler = localAuth && toNodeHandler(localAuth);
   const now = () => new Date().toISOString();
-  const getSession = req => auth.api.getSession({ headers: fromNodeHeaders(req.headers), query: { disableCookieCache: true } });
+  const authFor = req => localAuth && req.get('host')?.toLowerCase() === localUrl.host.toLowerCase() ? localAuth : auth;
+  const getSession = req => authFor(req).api.getSession({ headers: fromNodeHeaders(req.headers), query: { disableCookieCache: true } });
   const activeSessions = userId => db.prepare(`SELECT s.id,s.userAgent,s.createdAt,s.updatedAt,s.expiresAt FROM session s
     JOIN approved_session a ON a.sessionId=s.id AND a.userId=s.userId WHERE s.userId=? AND s.expiresAt>? ORDER BY s.createdAt`).all(userId, now());
   const approved = session => Boolean(db.prepare('SELECT 1 FROM approved_session WHERE sessionId=? AND userId=?').get(session.session.id, session.user.id));
@@ -150,22 +165,23 @@ export async function createAuthentication({ dataDir, origin, secret, setupCode,
   function mount(app) {
     app.use('/api', (req, res, next) => {
       res.set('Cache-Control', 'no-store');
-      if (!allowInsecure && !req.secure) return res.status(426).json({ error: 'Für die Anmeldung ist HTTPS erforderlich.' });
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('origin') !== origin) {
+      const requestOrigin = authFor(req) === localAuth ? localOrigin : origin;
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('origin') !== requestOrigin) {
         return res.status(403).json({ error: 'Ungültiger Anfrageursprung.' });
       }
       req.headers['x-calendar-client-ip'] = req.ip;
       next();
     });
     app.use('/api/auth', async (req, res, next) => {
-      if (publicAuthPaths.has(req.path)) return handler(req, res);
+      const selectedHandler = authFor(req) === localAuth ? localHandler : handler;
+      if (publicAuthPaths.has(req.path)) return selectedHandler(req, res);
       if (req.path === '/change-password') {
         const session = await getSession(req);
-        if (session && authorized(session)) return handler(req, res);
+        if (session && authorized(session)) return selectedHandler(req, res);
       }
       if (req.path === '/two-factor/enable') {
         const session = await getSession(req);
-        if (session && !session.user.twoFactorEnabled) return handler(req, res);
+        if (session && !session.user.twoFactorEnabled) return selectedHandler(req, res);
       }
       return res.status(404).json({ error: 'Nicht gefunden.' });
     });
@@ -269,7 +285,7 @@ export async function createAuthentication({ dataDir, origin, secret, setupCode,
       const { email, name, password, role } = req.body || {};
       if (!validPassword(password) || typeof email !== 'string' || email.length > 254 || typeof name !== 'string' || !name.trim() || name.length > 100 || !['admin', 'user'].includes(role)) return res.status(400).json({ error: 'Bitte gültige Kontodaten und ein Passwort mit mindestens 14 Zeichen eingeben.' });
       try {
-        await auth.api.createUser({ body: { email, name: name.trim(), password, role }, headers: fromNodeHeaders(req.headers) });
+        await authFor(req).api.createUser({ body: { email, name: name.trim(), password, role }, headers: fromNodeHeaders(req.headers) });
       } catch (error) {
         if (error instanceof APIError && error.statusCode >= 400 && error.statusCode < 500) {
           return res.status(400).json({ error: 'Das Konto konnte mit diesen Angaben nicht erstellt werden. Prüfe insbesondere die E-Mail-Adresse.' });
@@ -286,7 +302,7 @@ export async function createAuthentication({ dataDir, origin, secret, setupCode,
         const target = db.prepare('SELECT role FROM user WHERE id=?').get(req.params.id);
         if (!target) return res.status(404).json({ error: 'Konto nicht gefunden.' });
         if (target.role === 'admin' && db.prepare("SELECT COUNT(*) AS count FROM user WHERE role='admin'").get().count <= 1) return res.status(400).json({ error: 'Das letzte Administratorkonto kann nicht gelöscht werden.' });
-        await auth.api.removeUser({ body: { userId: req.params.id }, headers: fromNodeHeaders(req.headers) });
+        await authFor(req).api.removeUser({ body: { userId: req.params.id }, headers: fromNodeHeaders(req.headers) });
         db.prepare('DELETE FROM approved_session WHERE userId=?').run(req.params.id);
         db.prepare('DELETE FROM verified_session WHERE userId=?').run(req.params.id);
         db.prepare('DELETE FROM push_subscription WHERE userId=?').run(req.params.id);
