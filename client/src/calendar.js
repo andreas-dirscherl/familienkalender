@@ -123,6 +123,37 @@ export function takenMonth(asset) {
   return match ? Number(match[1]) - 1 : null
 }
 
+export async function searchPhotoPages(personIds, { matchAny = false, ...options }, fetchPage, onPage = () => {}) {
+  const found = new Map()
+  for (const ids of matchAny ? personIds.map((id) => [id]) : [personIds]) {
+    let page = 1
+    let cursor
+    const seenCursors = new Set()
+    const personAssets = new Set()
+    for (let count = 0; ; count++) {
+      if (count >= 1000) throw new Error('Die Fotosuche hat das Seitenlimit überschritten.')
+      const result = await fetchPage({ ...options, personIds: ids, page, ...(cursor && { cursor }) })
+      if (!Array.isArray(result?.items)) throw new Error('Immich hat eine ungültige Fotoantwort zurückgegeben.')
+      for (const asset of result.items) {
+        if (!asset || typeof asset.id !== 'string') throw new Error('Immich hat eine ungültige Fotoantwort zurückgegeben.')
+        found.set(asset.id, asset)
+        personAssets.add(asset.id)
+        if (personAssets.size > 50000) throw new Error('Die Fotosuche hat das Ergebnislimit überschritten.')
+      }
+      onPage()
+      if (result.nextCursor) {
+        if (typeof result.nextCursor !== 'string' || seenCursors.has(result.nextCursor)) throw new Error('Immich hat eine ungültige Fotoseite zurückgegeben.')
+        seenCursors.add(result.nextCursor)
+        cursor = result.nextCursor
+      } else if (result.nextPage != null) {
+        if (cursor || !Number.isSafeInteger(result.nextPage) || result.nextPage <= page) throw new Error('Immich hat eine ungültige Fotoseite zurückgegeben.')
+        page = result.nextPage
+      } else break
+    }
+  }
+  return [...found.values()]
+}
+
 // One pass over all photos of the family members, grouped by the calendar month they were taken in.
 export async function loadFamilyPhotos(family, search) {
   const byMonth = Array.from({ length: 12 }, () => [])

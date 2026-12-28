@@ -134,8 +134,25 @@ input:not([type=checkbox]):not([type=range]), select { min-height: 46px; }
 .event-form fieldset, .event-form .actions { grid-column: 1 / -1; }
 .event-form fieldset { border: 1px solid var(--line); border-radius: 9px; padding: 12px; min-width: 0; }
 .event-form legend { font-size: 13px; font-weight: 650; }
-.event-people { display: flex; flex-wrap: wrap; gap: 12px 20px; max-height: 180px; overflow: auto; }
-.event-people label, .event-repeat { display: flex; align-items: center; gap: 7px; }
+.event-repeat { display: flex; align-items: center; gap: 7px; }
+.event-person-search { display: block; }
+.event-person-badges, .event-person-results { list-style: none; padding: 0; }
+.event-person-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.event-person-badges li { min-width: 0; max-width: 100%; }
+.event-person-badge { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--accent-soft); color: var(--text); font-size: 13px; font-weight: 650; text-align: left; }
+.event-person-badge span { overflow-wrap: anywhere; }
+.event-person-badge .icon { width: 16px; height: 16px; }
+.event-person-badge:hover { border-color: var(--accent); }
+.event-person-status { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.event-person-results { max-height: 220px; overflow: auto; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 9px; }
+.event-person-results li + li { border-top: 1px solid var(--line); }
+.event-person-results button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 10px 12px; border: 0; background: var(--surface); color: var(--text); text-align: left; }
+.event-person-results button:hover, .event-person-results button:focus-visible { background: var(--accent-soft); }
+.event-person-results button > span:first-child { overflow-wrap: anywhere; }
+.event-person-add { flex: none; color: var(--accent); font-size: 12px; font-weight: 650; }
+.generation-error, .generation-progress { margin: 16px 0 0; padding: 14px 18px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
+.generation-error { background: #fbe9e6; color: #883a32; }
+.generation-progress { background: var(--accent-soft); color: var(--text); }
 .event-form input[type=checkbox] { accent-color: var(--accent); }
 .calendar-event { display: flex; align-items: center; gap: 2px; font-size: clamp(4px,.75vw,8px); line-height: 1.1; overflow: hidden; }
 .calendar-event img { width: clamp(8px,1.4vw,14px); height: clamp(8px,1.4vw,14px); object-fit: cover; flex: none; }

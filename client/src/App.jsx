@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, EXTRA_PHOTOS, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, schoolBreakFor } from './calendar.js'
+import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, EXTRA_PHOTOS, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, schoolBreakFor, searchPhotoPages } from './calendar.js'
 import { api } from './api.js'
 import { AuthGate, AccountDialog } from './Auth.jsx'
 import './App.css'
@@ -112,29 +112,62 @@ function CalendarPage({ month, options, people, photos, positions, events = [], 
 function EventsEditor({ events, people, onChange }) {
   const empty = { title: '', date: '', annual: true, personIds: [] }
   const [form, setForm] = useState(empty)
+  const [personSearch, setPersonSearch] = useState('')
+  const personSearchRef = useRef(null)
+  const term = personSearch.trim().toLocaleLowerCase('de')
+  const peopleById = new Map(people.map((person) => [person.id, person]))
+  const matches = term ? people.filter((person) => !form.personIds.includes(person.id) && person.name.toLocaleLowerCase('de').includes(term)) : []
+  function resetForm(next = empty) {
+    setForm(next)
+    setPersonSearch('')
+  }
+  function addPerson(id) {
+    if (form.personIds.length >= 100 || form.personIds.includes(id)) return
+    setForm((current) => ({ ...current, personIds: [...current.personIds, id] }))
+    setPersonSearch('')
+    personSearchRef.current?.focus()
+  }
+  function removePerson(id) {
+    setForm((current) => ({ ...current, personIds: current.personIds.filter((personId) => personId !== id) }))
+    personSearchRef.current?.focus()
+  }
   function submit(event) {
     event.preventDefault()
     const entry = { ...form, id: form.id || newEventId(), title: form.title.trim(), photoId: null }
     if (!entry.title) return
     onChange(form.id ? events.map((item) => item.id === form.id ? entry : item) : [...events, entry])
-    setForm(empty)
+    resetForm()
   }
   return <section className="card events-editor">
     <h2>Weitere Ereignisse</h2>
     <p>Ergänze Geburtstage, Hochzeitstage oder andere besondere Tage. Für verknüpfte Personen wird ein gemeinsames Foto gesucht.</p>
     {events.length > 0 && <div className="event-list">{events.map((event) => <div className="event-row" key={event.id}>
       <div className="person-info"><strong>{event.title}</strong><small>{formatBirthDate(event.date)} · {event.annual ? 'jährlich' : 'einmalig'}{event.personIds.length ? ` · ${event.personIds.length} ${event.personIds.length === 1 ? 'Person' : 'Personen'}` : ''}</small></div>
-      <button className="secondary" type="button" onClick={() => setForm(event)}>Bearbeiten</button>
-      <button className="secondary" type="button" onClick={() => { onChange(events.filter((item) => item.id !== event.id)); if (form.id === event.id) setForm(empty) }} aria-label={`${event.title} entfernen`}>Entfernen</button>
+      <button className="secondary" type="button" onClick={() => resetForm(event)}>Bearbeiten</button>
+      <button className="secondary" type="button" onClick={() => { onChange(events.filter((item) => item.id !== event.id)); if (form.id === event.id) resetForm() }} aria-label={`${event.title} entfernen`}>Entfernen</button>
     </div>)}</div>}
     <form className="event-form" onSubmit={submit}>
       <label>Bezeichnung<input required maxLength={100} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="Zum Beispiel Hochzeitstag" /></label>
       <label>Datum<input required type="date" min="0001-01-01" max="9999-12-31" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></label>
       <label className="event-repeat"><input type="checkbox" checked={form.annual} onChange={(event) => setForm({ ...form, annual: event.target.checked })} /> Jährlich wiederholen</label>
       <fieldset><legend>Personen verknüpfen <span className="optional">optional</span></legend>
-        <div className="event-people">{people.length ? people.map((person) => <label key={person.id}><input type="checkbox" checked={form.personIds.includes(person.id)} disabled={!form.personIds.includes(person.id) && form.personIds.length >= 100} onChange={(event) => setForm({ ...form, personIds: event.target.checked ? [...form.personIds, person.id] : form.personIds.filter((id) => id !== person.id) })} /> {person.name}</label>) : <span className="hint">Keine benannten Personen in Immich gefunden.</span>}</div>
+        <label className="event-person-search">Person suchen
+          <input ref={personSearchRef} type="search" value={personSearch} onChange={(event) => setPersonSearch(event.target.value)} placeholder="Name eingeben …"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                if (matches.length && form.personIds.length < 100) addPerson(matches[0].id)
+              }
+            }} />
+        </label>
+        {form.personIds.length > 0 && <ul className="event-person-badges" aria-label="Verknüpfte Personen">{form.personIds.map((id) => {
+          const name = peopleById.get(id)?.name || `Nicht verfügbare Person (${id})`
+          return <li key={id}><button type="button" className="event-person-badge" onClick={() => removePerson(id)} aria-label={`${name} entfernen`}><span>{name}</span><Icon name="close" /></button></li>
+        })}</ul>}
+        <p className="event-person-status" role="status">{!people.length ? 'Keine benannten Personen in Immich gefunden.' : form.personIds.length >= 100 ? 'Maximal 100 Personen können verknüpft werden.' : term ? (matches.length ? `${matches.length} ${matches.length === 1 ? 'Person gefunden' : 'Personen gefunden'}.` : 'Keine weiteren Personen gefunden.') : form.personIds.length ? `${form.personIds.length} ${form.personIds.length === 1 ? 'Person verknüpft' : 'Personen verknüpft'}.` : 'Noch keine Personen verknüpft.'}</p>
+        {matches.length > 0 && form.personIds.length < 100 && <ul className="event-person-results" aria-label="Gefundene Personen">{matches.map((person) => <li key={person.id}><button type="button" onClick={() => addPerson(person.id)}><span>{person.name}</span><span className="event-person-add" aria-hidden="true">Hinzufügen</span></button></li>)}</ul>}
       </fieldset>
-      <div className="actions"><button className="secondary" type="submit" disabled={!form.id && events.length >= 500}>{form.id ? 'Änderungen übernehmen' : 'Ereignis hinzufügen'}</button>{form.id && <button className="secondary" type="button" onClick={() => setForm(empty)}>Abbrechen</button>}</div>
+      <div className="actions"><button className="secondary" type="submit" disabled={!form.id && events.length >= 500}>{form.id ? 'Änderungen übernehmen' : 'Ereignis hinzufügen'}</button>{form.id && <button className="secondary" type="button" onClick={() => resetForm()}>Abbrechen</button>}</div>
     </form>
   </section>
 }
@@ -361,6 +394,9 @@ function CalendarApp({ session, signOut }) {
   const [draftState, setDraftState] = useState('')
   const [dirtyTick, setDirtyTick] = useState(0)
   const [progress, setProgress] = useState(0)
+  const [searchingFamily, setSearchingFamily] = useState(false)
+  const [familyPages, setFamilyPages] = useState(0)
+  const [generationError, setGenerationError] = useState('')
   const [installEvent, setInstallEvent] = useState(null)
   const configRef = useRef(null)
   const saveChain = useRef(Promise.resolve())
@@ -602,14 +638,21 @@ function CalendarApp({ session, signOut }) {
     window.print()
   }
   async function generate() {
-    if (!schoolReady) { setError('Für dieses Jahr fehlen die Ferientermine. Bitte lade sie erneut oder deaktiviere die Schulferien.'); return }
+    if (!schoolReady) { setGenerationError('Für dieses Jahr fehlen die Ferientermine. Bitte lade sie erneut oder deaktiviere die Schulferien.'); return }
     clearTimeout(draftSaveTimer.current)
     draftSaveTimer.current = null
-    setBusy(true); setError(''); setNotice(''); setProgress(0)
+    setBusy(true); setError(''); setGenerationError(''); setNotice(''); setProgress(0); setFamilyPages(0)
+    const controller = new AbortController()
     try {
       const albumIds = config.albumIds || []
-      const search = (personIds, extra = {}) => api('/assets/search', { method: 'POST', body: JSON.stringify({ personIds, albumIds, ...extra }) })
+      let loadingFamily = true
+      setSearchingFamily(family.length > 0)
+      const search = (personIds, extra = {}) => searchPhotoPages(personIds, { albumIds, ...extra },
+        (body) => api('/assets/search-page', { method: 'POST', body: JSON.stringify(body), signal: controller.signal }),
+        () => { if (loadingFamily) setFamilyPages((count) => count + 1) })
       const familyPhotos = await loadFamilyPhotos(family, search)
+      loadingFamily = false
+      setSearchingFamily(false)
       const results = Array.from({ length: 12 })
       const eventPhotos = new Map()
       let next = 0
@@ -655,7 +698,10 @@ function CalendarApp({ session, signOut }) {
       try {
         await storeDraft(draftBody({ name: draftName, people: liveCalendarPeople, selected: chosen, suggestions: results, positions: {}, events: nextEvents, cover: nextCover }))
       } catch (err) { setError(`Der Entwurf konnte nicht gespeichert werden: ${err.message}`) }
-    } catch (err) { setError(err.message) } finally { setBusy(false) }
+    } catch (err) {
+      controller.abort()
+      setGenerationError(`Die Vorschau konnte nicht erstellt werden: ${err.message}${err.status ? ` (Kalender-Server: HTTP ${err.status})` : ''}`)
+    } finally { setBusy(false); setSearchingFamily(false) }
   }
   function choosePhoto(index, photo) {
     const replace = (items) => items.some((item, i) => item.id === photo.id && i !== index) ? items : items.map((item, i) => i === index ? photo : item)
@@ -732,7 +778,10 @@ function CalendarApp({ session, signOut }) {
               <p className="hint">Quelle: <a href="https://www.km.bayern.de/ferientermine" target="_blank" rel="noreferrer">Bayerisches Kultusministerium</a>. Nur vollständig veröffentlichte Kalenderjahre sind verfügbar.</p>
             </div>}
           </section>
-          <EventsEditor events={events} people={eventPeople} onChange={(next) => { setEvents(next); setGenerated(false); touch() }} /><div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !schoolReady || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? `Fotos werden gesucht … (${progress}/12)` : 'Vorschau erstellen'}{!busy && <Icon name="arrow" />}</button></div></>}
+          <EventsEditor events={events} people={eventPeople} onChange={(next) => { setEvents(next); setGenerated(false); touch() }} />
+          {generationError && <p className="generation-error" role="alert">{generationError}</p>}
+          {busy && <p className="generation-progress" role="status">{searchingFamily ? `Familienfotos werden geladen … (${familyPages} ${familyPages === 1 ? 'Fotoseite' : 'Fotoseiten'})` : `Fotos werden gesucht … (${progress}/12 Monate)`}</p>}
+          <div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !schoolReady || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? 'Vorschau wird erstellt …' : 'Vorschau erstellen'}{!busy && <Icon name="arrow" />}</button></div></>}
         {step === 3 && <><div className="section-heading preview-heading"><div><span className="eyebrow">Kalender prüfen</span><h1>Deine Vorschau</h1><p>Gestalte jeden Monat und drucke anschließend deinen Kalender.</p></div><button className="primary" disabled={printing} onClick={printCalendar}><Icon name="download" />{printing ? 'Bilder werden geladen …' : 'Drucken / PDF speichern'}</button></div>
           <div className="card draft-bar"><label>Entwurf<input value={draftName} maxLength={100} placeholder={`Kalender ${options.year}`} onChange={(event) => { setDraftName(event.target.value); touch() }} /></label><button className="secondary" disabled={draftState === 'saving'} onClick={saveDraft}><Icon name="save" />{draftState === 'saving' ? 'Speichert …' : 'Entwurf speichern'}</button><span className="hint">{draftId ? (draftState === 'saving' ? 'Änderungen werden gespeichert …' : 'Änderungen werden automatisch im Entwurf gespeichert.') : 'Noch nicht als Entwurf gespeichert.'}</span></div>
           <div className="card design-controls">

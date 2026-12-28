@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, rankAssets, schoolBreakFor } from '../src/calendar.js'
+import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, rankAssets, schoolBreakFor, searchPhotoPages } from '../src/calendar.js'
 
 const person = { id: 'a', name: 'Max', birthDate: '2000-02-29T00:00:00Z' }
 const relative = { id: 'b', name: 'Anna' }
@@ -99,6 +99,37 @@ test('family photos are grouped by the month they were taken in, in any year', a
   assert.deepEqual(photos.byMonth[2].map((asset) => asset.id), ['march'])
   assert.equal(photos.all.length, 4)
   assert.deepEqual((await loadFamilyPhotos([], async () => assert.fail())).all, [])
+})
+
+test('photo search loads each person and page separately and deduplicates results', async () => {
+  const calls = []
+  let progress = 0
+  const photos = await searchPhotoPages(['a', 'b'], { albumIds: ['album'], matchAny: true }, async (body) => {
+    calls.push(body)
+    if (body.personIds[0] === 'a' && body.page === 1) return { items: [{ id: 'one' }], nextPage: 2, nextCursor: null }
+    if (body.personIds[0] === 'a') return { items: [{ id: 'two' }], nextPage: null, nextCursor: null }
+    return { items: [{ id: 'two' }, { id: 'three' }], nextPage: null, nextCursor: null }
+  }, () => { progress++ })
+  assert.deepEqual(calls, [
+    { albumIds: ['album'], personIds: ['a'], page: 1 },
+    { albumIds: ['album'], personIds: ['a'], page: 2 },
+    { albumIds: ['album'], personIds: ['b'], page: 1 },
+  ])
+  assert.deepEqual(photos.map((item) => item.id), ['one', 'two', 'three'])
+  assert.equal(progress, 3)
+})
+
+test('photo search follows cursors and surfaces repeated cursors or request errors', async () => {
+  const calls = []
+  const result = await searchPhotoPages(['a', 'b'], { albumIds: [] }, async (body) => {
+    calls.push(body)
+    return body.cursor ? { items: [{ id: 'two' }], nextCursor: null, nextPage: null }
+      : { items: [{ id: 'one' }], nextCursor: 'next', nextPage: null }
+  })
+  assert.deepEqual(result.map((item) => item.id), ['one', 'two'])
+  assert.deepEqual(calls[1], { albumIds: [], personIds: ['a', 'b'], page: 1, cursor: 'next' })
+  await assert.rejects(searchPhotoPages(['a'], {}, async () => ({ items: [], nextCursor: 'repeat' })), /ungültige Fotoseite/)
+  await assert.rejects(searchPhotoPages(['a'], {}, async () => { throw new Error('Verbindung fehlgeschlagen') }), /Verbindung fehlgeschlagen/)
 })
 
 test('months without birthdays use family photos taken in that month and keep 10 extra suggestions', async () => {

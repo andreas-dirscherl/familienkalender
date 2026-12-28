@@ -270,12 +270,14 @@ async function request(config, endpoint, options = {}) {
       redirect: 'manual',
       signal: AbortSignal.timeout(30000),
     });
-  } catch {
-    throw new HttpError(502, 'Unable to reach Immich');
+  } catch (error) {
+    throw new HttpError(502, error.name === 'TimeoutError'
+      ? 'Immich hat nicht rechtzeitig geantwortet. Bitte Verbindung und Serverauslastung prüfen.'
+      : 'Immich ist nicht erreichbar. Bitte die Verbindung prüfen.');
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    throw new HttpError(502, 'Immich request failed');
+    throw new HttpError(502, `Immich hat die Anfrage abgelehnt (HTTP ${response.status}). Bitte Zugang und Berechtigungen prüfen.`);
   }
   return response;
 }
@@ -502,6 +504,29 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     }));
   });
 
+  async function searchPage(config, personIds, albumIds, page, cursor) {
+    const body = { size: 1000, type: 'IMAGE', withExif: true, withPeople: true, ...(personIds.length && { personIds }),
+      ...(albumIds.length && { albumIds }), ...(cursor ? { cursor } : { page }) };
+    const result = await jsonRequest(config, '/search/metadata', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (!Array.isArray(result?.assets?.items) || result.assets.items.some(asset => !asset || typeof asset.id !== 'string')) {
+      throw new HttpError(502, 'Invalid response from Immich');
+    }
+    const nextCursor = result.assets.nextCursor;
+    const nextPage = result.assets.nextPage;
+    if (nextCursor != null && nextCursor !== '') {
+      if (typeof nextCursor !== 'string' || nextCursor.length > 2048) throw new HttpError(502, 'Invalid pagination from Immich');
+      return { items: result.assets.items, nextCursor, nextPage: null };
+    }
+    if (nextPage != null && nextPage !== '') {
+      const parsed = Number(nextPage);
+      if (!Number.isSafeInteger(parsed) || parsed <= page || cursor) throw new HttpError(502, 'Invalid pagination from Immich');
+      return { items: result.assets.items, nextCursor: null, nextPage: parsed };
+    }
+    return { items: result.assets.items, nextCursor: null, nextPage: null };
+  }
+
   async function searchAssets(config, personIds, albumIds) {
     const assets = new Map();
     let page = 1;
@@ -509,28 +534,17 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const seen = new Set();
     for (let count = 0; ; count++) {
       if (count >= 1000) throw new HttpError(502, 'Immich search exceeded pagination limit');
-      const body = { size: 1000, type: 'IMAGE', withExif: true, withPeople: true, ...(personIds.length && { personIds }),
-        ...(albumIds.length && { albumIds }), ...(cursor ? { cursor } : { page }) };
-      const result = await jsonRequest(config, '/search/metadata', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-      });
-      if (!Array.isArray(result?.assets?.items)) throw new HttpError(502, 'Invalid response from Immich');
-      for (const asset of result.assets.items) {
-        if (!asset || typeof asset.id !== 'string') throw new HttpError(502, 'Invalid response from Immich');
+      const result = await searchPage(config, personIds, albumIds, page, cursor);
+      for (const asset of result.items) {
         assets.set(asset.id, asset);
         if (assets.size > 50000) throw new HttpError(502, 'Immich search exceeded result limit');
       }
-      const nextCursor = result.assets.nextCursor;
-      const nextPage = result.assets.nextPage;
-      if (nextCursor != null && nextCursor !== '') {
-        if (typeof nextCursor !== 'string' || seen.has(`c:${nextCursor}`)) throw new HttpError(502, 'Invalid pagination from Immich');
-        seen.add(`c:${nextCursor}`);
-        cursor = nextCursor;
-      } else if (nextPage != null && nextPage !== '') {
-        const parsed = Number(nextPage);
-        if (!Number.isSafeInteger(parsed) || parsed <= page || cursor) throw new HttpError(502, 'Invalid pagination from Immich');
-        page = parsed;
-      } else break;
+      if (result.nextCursor) {
+        if (seen.has(result.nextCursor)) throw new HttpError(502, 'Invalid pagination from Immich');
+        seen.add(result.nextCursor);
+        cursor = result.nextCursor;
+      } else if (result.nextPage) page = result.nextPage;
+      else break;
     }
     return assets;
   }
@@ -547,6 +561,20 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     if (Array.isArray(asset.people)) slim.peopleIds = asset.people.map(person => person?.id).filter(id => typeof id === 'string');
     return slim;
   }
+
+  app.post('/api/assets/search-page', async (req, res) => {
+    const personIds = validateIds(req.body?.personIds, 'personIds');
+    const albumIds = validateIds(req.body?.albumIds ?? [], 'albumIds');
+    if (!personIds.length && !albumIds.length) throw new HttpError(400, 'Select at least one person or album');
+    const page = req.body?.page ?? 1;
+    const cursor = req.body?.cursor;
+    if (!Number.isSafeInteger(page) || page < 1 || page > 1000 ||
+        (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 2048))) {
+      throw new HttpError(400, 'Invalid pagination');
+    }
+    const result = await searchPage(await store.read(), personIds, albumIds, page, cursor);
+    res.json({ ...result, items: result.items.map(slimAsset) });
+  });
 
   // matchAny returns photos showing at least one of the people (Immich itself requires all of them);
   // months (0-11) keeps only photos taken in those calendar months, regardless of the year.

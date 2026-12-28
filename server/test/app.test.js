@@ -74,6 +74,7 @@ test('calendar API', async t => {
       res.writeHead(404).end();
     }
   });
+
   const remoteUrl = await listen(remote);
   const server = createServer(createApp({ dataDir: path.join(dir, 'data'), distDir: dist, warmup: false, authentication: false,
     schoolCalendarFetch: async () => new Response(schoolFeed, { status: 200 }) }));
@@ -328,4 +329,52 @@ test('calendar API', async t => {
     assert.equal(await (await call('/some/page')).text(), '<main>calendar</main>');
     assert.equal((await call('/api/missing')).status, 404);
   });
+});
+
+test('search-page standalone handles pages, cursors and upstream errors', async t => {
+  const dir = path.resolve(`.test-data-${randomUUID()}`);
+  const calls = [];
+  let mode = 'page';
+  const remote = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    calls.push(body);
+    if (mode === 'error') return res.writeHead(401).end('super-secret remote details');
+    res.setHeader('content-type', 'application/json');
+    const first = !body.cursor && body.page === 1;
+    res.end(JSON.stringify({ assets: { items: [{ id: first ? asset1 : asset2, privateField: 'hidden' }],
+      ...(mode === 'cursor' ? { nextCursor: first ? 'next-cursor' : null } : { nextPage: first ? '2' : null }) } }));
+  });
+  const remoteUrl = await listen(remote);
+  const server = createServer(createApp({ dataDir: dir, warmup: false, authentication: false }));
+  const base = await listen(server);
+  t.after(async () => {
+    await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => remote.close(resolve))]);
+    await rm(dir, { recursive: true, force: true });
+  });
+  const call = (route, method, body) => fetch(base + route, {
+    method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal((await call('/api/config', 'PUT', { serverUrl: remoteUrl, apiKey: 'secret-key', groups: {}, albumIds: [] })).status, 200);
+  const first = await call('/api/assets/search-page', 'POST', { personIds: [p1, p2], albumIds: [album], page: 1 });
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { items: [{ id: asset1 }], nextCursor: null, nextPage: 2 });
+  assert.equal(calls.length, 1);
+  const second = await call('/api/assets/search-page', 'POST', { personIds: [p1, p2], albumIds: [album], page: 2 });
+  assert.deepEqual(await second.json(), { items: [{ id: asset2 }], nextCursor: null, nextPage: null });
+  assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [p1], page: 0 })).status, 400);
+  assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [], albumIds: [] })).status, 400);
+  assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [p1], cursor: 'x'.repeat(2049) })).status, 400);
+  mode = 'cursor';
+  const cursorFirst = await (await call('/api/assets/search-page', 'POST', { personIds: [p1] })).json();
+  assert.deepEqual(cursorFirst, { items: [{ id: asset1 }], nextCursor: 'next-cursor', nextPage: null });
+  const cursorSecond = await (await call('/api/assets/search-page', 'POST', { personIds: [p1], cursor: cursorFirst.nextCursor })).json();
+  assert.deepEqual(cursorSecond, { items: [{ id: asset2 }], nextCursor: null, nextPage: null });
+  mode = 'error';
+  const failed = await call('/api/assets/search-page', 'POST', { personIds: [p1] });
+  assert.equal(failed.status, 502);
+  const message = (await failed.json()).error;
+  assert.match(message, /Immich.*HTTP 401/);
+  assert.doesNotMatch(message, /super-secret/);
 });
