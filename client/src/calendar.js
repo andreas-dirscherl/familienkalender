@@ -123,16 +123,45 @@ export function takenMonth(asset) {
   return match ? Number(match[1]) - 1 : null
 }
 
-export async function searchPhotoPages(personIds, { matchAny = false, ...options }, fetchPage, onPage = () => {}) {
+function waitForRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason)
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve() }, ms)
+    const abort = () => { clearTimeout(timer); reject(signal.reason) }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+export async function searchPhotoPages(personIds, { matchAny = false, ...options }, fetchPage, onPage = () => {},
+  { signal, onStatus = () => {}, wait = waitForRetry } = {}) {
   const found = new Map()
-  for (const ids of matchAny ? personIds.map((id) => [id]) : [personIds]) {
+  const searches = matchAny ? personIds.map((id) => [id]) : [personIds]
+  for (const [index, ids] of searches.entries()) {
     let page = 1
     let cursor
+    let size = 250
     const seenCursors = new Set()
     const personAssets = new Set()
     for (let count = 0; ; count++) {
       if (count >= 1000) throw new Error('Die Fotosuche hat das Seitenlimit überschritten.')
-      const result = await fetchPage({ ...options, personIds: ids, page, ...(cursor && { cursor }) })
+      let result
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        signal?.throwIfAborted()
+        const status = { personIds: ids, index: index + 1, total: searches.length, page: count + 1, attempt, size }
+        onStatus({ ...status, state: 'loading' })
+        try {
+          result = await fetchPage({ ...options, personIds: ids, page, size, ...(cursor && { cursor }) })
+          break
+        } catch (error) {
+          if (signal?.aborted) throw error
+          const retryable = error.body?.retryable === true || error.name === 'TimeoutError' || error instanceof TypeError ||
+            (!error.body?.error && [502, 503, 504].includes(error.status))
+          if (!retryable || attempt === 3) throw error
+          if (count === 0) size = attempt === 1 ? 100 : 50
+          onStatus({ ...status, state: 'retry', nextAttempt: attempt + 1, nextSize: size })
+          await wait(attempt * 1000, signal)
+        }
+      }
       if (!Array.isArray(result?.items)) throw new Error('Immich hat eine ungültige Fotoantwort zurückgegeben.')
       for (const asset of result.items) {
         if (!asset || typeof asset.id !== 'string') throw new Error('Immich hat eine ungültige Fotoantwort zurückgegeben.')

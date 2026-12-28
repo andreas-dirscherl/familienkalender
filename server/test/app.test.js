@@ -335,12 +335,18 @@ test('search-page standalone handles pages, cursors and upstream errors', async 
   const dir = path.resolve(`.test-data-${randomUUID()}`);
   const calls = [];
   let mode = 'page';
+  let markStarted;
+  let markClosed;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const closed = new Promise(resolve => { markClosed = resolve; });
   const remote = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     calls.push(body);
     if (mode === 'error') return res.writeHead(401).end('super-secret remote details');
+    if (mode === 'busy') return res.writeHead(503).end('super-secret remote details');
+    if (mode === 'hang') { res.on('close', markClosed); markStarted(); return; }
     res.setHeader('content-type', 'application/json');
     const first = !body.cursor && body.page === 1;
     res.end(JSON.stringify({ assets: { items: [{ id: first ? asset1 : asset2, privateField: 'hidden' }],
@@ -361,11 +367,17 @@ test('search-page standalone handles pages, cursors and upstream errors', async 
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { items: [{ id: asset1 }], nextCursor: null, nextPage: 2 });
   assert.equal(calls.length, 1);
+  assert.equal(calls[0].size, 1000);
   const second = await call('/api/assets/search-page', 'POST', { personIds: [p1, p2], albumIds: [album], page: 2 });
   assert.deepEqual(await second.json(), { items: [{ id: asset2 }], nextCursor: null, nextPage: null });
+  const legacy = await call('/api/assets/search', 'POST', { personIds: [p1, p2], albumIds: [album] });
+  assert.deepEqual(await legacy.json(), [{ id: asset1 }, { id: asset2 }]);
   assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [p1], page: 0 })).status, 400);
   assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [], albumIds: [] })).status, 400);
   assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [p1], cursor: 'x'.repeat(2049) })).status, 400);
+  assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [p1], size: 24 })).status, 400);
+  assert.equal((await call('/api/assets/search-page', 'POST', { personIds: [p1], size: 100 })).status, 200);
+  assert.equal(calls.at(-1).size, 100);
   mode = 'cursor';
   const cursorFirst = await (await call('/api/assets/search-page', 'POST', { personIds: [p1] })).json();
   assert.deepEqual(cursorFirst, { items: [{ id: asset1 }], nextCursor: 'next-cursor', nextPage: null });
@@ -374,7 +386,21 @@ test('search-page standalone handles pages, cursors and upstream errors', async 
   mode = 'error';
   const failed = await call('/api/assets/search-page', 'POST', { personIds: [p1] });
   assert.equal(failed.status, 502);
-  const message = (await failed.json()).error;
+  const failure = await failed.json();
+  const message = failure.error;
   assert.match(message, /Immich.*HTTP 401/);
   assert.doesNotMatch(message, /super-secret/);
+  assert.equal(failure.retryable, undefined);
+  mode = 'busy';
+  const busy = await call('/api/assets/search-page', 'POST', { personIds: [p1] });
+  assert.equal(busy.status, 502);
+  assert.equal((await busy.json()).retryable, true);
+  mode = 'hang';
+  const controller = new AbortController();
+  const pending = fetch(`${base}/api/assets/search-page`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ personIds: [p1] }), signal: controller.signal });
+  await started;
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(new Error('Immich request was not cancelled')), 2000))]);
 });

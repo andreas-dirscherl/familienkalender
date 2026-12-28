@@ -396,12 +396,14 @@ function CalendarApp({ session, signOut }) {
   const [progress, setProgress] = useState(0)
   const [searchingFamily, setSearchingFamily] = useState(false)
   const [familyPages, setFamilyPages] = useState(0)
+  const [generationStatus, setGenerationStatus] = useState({})
   const [generationError, setGenerationError] = useState('')
   const [installEvent, setInstallEvent] = useState(null)
   const configRef = useRef(null)
   const saveChain = useRef(Promise.resolve())
   const draftSaveChain = useRef(Promise.resolve())
   const draftSaveTimer = useRef(null)
+  const generationController = useRef(null)
   const pendingSaves = useRef(0)
   const [printing, setPrinting] = useState(false)
   const [generated, setGenerated] = useState(false)
@@ -421,6 +423,7 @@ function CalendarApp({ session, signOut }) {
   const [coverPhotos, setCoverPhotos] = useState({ selected: [], positions: {} })
   const [editing, setEditing] = useState(null)
   const [events, setEvents] = useState([])
+  useEffect(() => () => generationController.current?.abort(), [])
   const schoolRequestKey = `${options.year}:${schoolReload}`
   const schoolNeedsFetch = options.showSchoolHolidays && Number.isInteger(options.year) && options.year >= 1900 && options.year <= 9999 &&
     (schoolCalendar?.year !== options.year || loadedSchoolReload !== schoolReload)
@@ -641,18 +644,44 @@ function CalendarApp({ session, signOut }) {
     if (!schoolReady) { setGenerationError('Für dieses Jahr fehlen die Ferientermine. Bitte lade sie erneut oder deaktiviere die Schulferien.'); return }
     clearTimeout(draftSaveTimer.current)
     draftSaveTimer.current = null
-    setBusy(true); setError(''); setGenerationError(''); setNotice(''); setProgress(0); setFamilyPages(0)
+    setBusy(true); setError(''); setGenerationError(''); setNotice(''); setProgress(0); setFamilyPages(0); setGenerationStatus({})
     const controller = new AbortController()
+    generationController.current = controller
     try {
       const albumIds = config.albumIds || []
       let loadingFamily = true
       setSearchingFamily(family.length > 0)
-      const search = (personIds, extra = {}) => searchPhotoPages(personIds, { albumIds, ...extra },
-        (body) => api('/assets/search-page', { method: 'POST', body: JSON.stringify(body), signal: controller.signal }),
-        () => { if (loadingFamily) setFamilyPages((count) => count + 1) })
-      const familyPhotos = await loadFamilyPhotos(family, search)
+      const names = new Map(eventPeople.map((person) => [person.id, person.name]))
+      const makeSearch = (key, scope) => async (personIds, extra = {}) => {
+        let detail = scope
+        try {
+          return await searchPhotoPages(personIds, { albumIds, ...extra },
+            (body) => api('/assets/search-page', { method: 'POST', body: JSON.stringify(body),
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(55000)]) }),
+            () => { if (loadingFamily) setFamilyPages((count) => count + 1) },
+            { signal: controller.signal, onStatus: (status) => {
+              const people = status.personIds.map((id) => names.get(id) || 'unbekannte Person')
+              const target = people.length ? `${people.slice(0, 3).join(', ')}${people.length > 3 ? ` und ${people.length - 3} weitere` : ''}` : 'ausgewählte Alben'
+              detail = `${scope}${status.total > 1 ? ` (${status.index}/${status.total})` : ''}: ${target} · Seite ${status.page}`
+              const retry = status.state === 'retry'
+                ? `Anfrage fehlgeschlagen – Wiederholung ${status.nextAttempt}/3 (${status.nextSize} Fotos pro Seite)`
+                : `Anfrage ${status.attempt}/3 · bis zu ${status.size} Fotos pro Seite`
+              if (!controller.signal.aborted) setGenerationStatus((current) => ({ ...current, [key]: `${detail} · ${retry}` }))
+            } })
+        } catch (error) {
+          if (controller.signal.aborted) throw error
+          const message = error instanceof TypeError ? 'Die Verbindung zum Kalender-Server wurde unterbrochen.'
+            : error.name === 'TimeoutError' ? 'Der Kalender-Server hat nicht rechtzeitig geantwortet.' : error.message
+          const wrapped = new Error(`${detail}: ${message}`)
+          wrapped.status = error.status
+          throw wrapped
+        }
+      }
+      const familyPhotos = await loadFamilyPhotos(family, makeSearch('family', 'Familienfotos'))
+      controller.signal.throwIfAborted()
       loadingFamily = false
       setSearchingFamily(false)
+      setGenerationStatus({})
       const results = Array.from({ length: 12 })
       const eventPhotos = new Map()
       let next = 0
@@ -660,22 +689,26 @@ function CalendarApp({ session, signOut }) {
       const worker = async () => {
         while (next < 12) {
           const m = next++
-          results[m] = await findMonthPhotos(liveCalendarPeople, family, m, options.year, albumIds, search, familyPhotos)
+          const key = `month-${m}`
+          setGenerationStatus((current) => ({ ...current, [key]: `${MONTHS[m]}: Fotos werden zusammengestellt.` }))
+          results[m] = await findMonthPhotos(liveCalendarPeople, family, m, options.year, albumIds, makeSearch(key, MONTHS[m]), familyPhotos)
           const monthEvents = events.filter((event) => {
             const date = birthday({ birthDate: event.date })
             return date && date.month === m && date.year <= options.year && (event.annual || date.year === options.year)
           })
           for (const event of monthEvents) {
-            const photo = await findEventPhoto(event, search)
+            const photo = await findEventPhoto(event, makeSearch(key, `${MONTHS[m]} · ${event.title}`))
             if (photo) {
               eventPhotos.set(event.id, photo.id)
               results[m] = [photo, ...results[m].filter((item) => item.id !== photo.id)].slice(0, 80)
             }
           }
           setProgress(++done)
+          setGenerationStatus((current) => { const updated = { ...current }; delete updated[key]; return updated })
         }
       }
       await Promise.all([worker(), worker(), worker()])
+      controller.signal.throwIfAborted()
       const chosen = results.map((items) => items.slice(0, Number(options.count)))
       const nextCover = { selected: [...(chosen.find((items) => items.length) || [])], positions: {} }
       const nextEvents = events.map((event) => ({ ...event, photoId: eventPhotos.get(event.id) || null }))
@@ -699,9 +732,10 @@ function CalendarApp({ session, signOut }) {
         await storeDraft(draftBody({ name: draftName, people: liveCalendarPeople, selected: chosen, suggestions: results, positions: {}, events: nextEvents, cover: nextCover }))
       } catch (err) { setError(`Der Entwurf konnte nicht gespeichert werden: ${err.message}`) }
     } catch (err) {
+      const cancelled = controller.signal.aborted
       controller.abort()
-      setGenerationError(`Die Vorschau konnte nicht erstellt werden: ${err.message}${err.status ? ` (Kalender-Server: HTTP ${err.status})` : ''}`)
-    } finally { setBusy(false); setSearchingFamily(false) }
+      setGenerationError(cancelled ? 'Die Fotosuche wurde abgebrochen.' : `Die Vorschau konnte nicht erstellt werden: ${err.message}${err.status ? ` (Kalender-Server: HTTP ${err.status})` : ''}`)
+    } finally { generationController.current = null; setBusy(false); setSearchingFamily(false); setGenerationStatus({}) }
   }
   function choosePhoto(index, photo) {
     const replace = (items) => items.some((item, i) => item.id === photo.id && i !== index) ? items : items.map((item, i) => i === index ? photo : item)
@@ -780,8 +814,9 @@ function CalendarApp({ session, signOut }) {
           </section>
           <EventsEditor events={events} people={eventPeople} onChange={(next) => { setEvents(next); setGenerated(false); touch() }} />
           {generationError && <p className="generation-error" role="alert">{generationError}</p>}
-          {busy && <p className="generation-progress" role="status">{searchingFamily ? `Familienfotos werden geladen … (${familyPages} ${familyPages === 1 ? 'Fotoseite' : 'Fotoseiten'})` : `Fotos werden gesucht … (${progress}/12 Monate)`}</p>}
-          <div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button><button className="primary" disabled={busy || !schoolReady || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>{busy ? 'Vorschau wird erstellt …' : 'Vorschau erstellen'}{!busy && <Icon name="arrow" />}</button></div></>}
+          {busy && <div className="generation-progress" role="status"><strong>{searchingFamily ? `Familienfotos: ${familyPages} ${familyPages === 1 ? 'Fotoseite geladen' : 'Fotoseiten geladen'}` : `Monate vorbereitet: ${progress}/12`}</strong>
+            <ul>{Object.entries(generationStatus).map(([key, text]) => <li key={key}>{text}</li>)}</ul></div>}
+          <div className="bottom-actions"><button className="secondary" onClick={() => setStep(1)}>Zurück</button>{busy ? <button className="secondary" type="button" onClick={() => generationController.current?.abort()}>Fotosuche abbrechen</button> : <button className="primary" disabled={!schoolReady || !Number.isInteger(options.year) || options.year < 1900 || options.year > 9999} onClick={generate}>Vorschau erstellen <Icon name="arrow" /></button>}</div></>}
         {step === 3 && <><div className="section-heading preview-heading"><div><span className="eyebrow">Kalender prüfen</span><h1>Deine Vorschau</h1><p>Gestalte jeden Monat und drucke anschließend deinen Kalender.</p></div><button className="primary" disabled={printing} onClick={printCalendar}><Icon name="download" />{printing ? 'Bilder werden geladen …' : 'Drucken / PDF speichern'}</button></div>
           <div className="card draft-bar"><label>Entwurf<input value={draftName} maxLength={100} placeholder={`Kalender ${options.year}`} onChange={(event) => { setDraftName(event.target.value); touch() }} /></label><button className="secondary" disabled={draftState === 'saving'} onClick={saveDraft}><Icon name="save" />{draftState === 'saving' ? 'Speichert …' : 'Entwurf speichern'}</button><span className="hint">{draftId ? (draftState === 'saving' ? 'Änderungen werden gespeichert …' : 'Änderungen werden automatisch im Entwurf gespeichert.') : 'Noch nicht als Entwurf gespeichert.'}</span></div>
           <div className="card design-controls">

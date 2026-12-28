@@ -111,9 +111,9 @@ test('photo search loads each person and page separately and deduplicates result
     return { items: [{ id: 'two' }, { id: 'three' }], nextPage: null, nextCursor: null }
   }, () => { progress++ })
   assert.deepEqual(calls, [
-    { albumIds: ['album'], personIds: ['a'], page: 1 },
-    { albumIds: ['album'], personIds: ['a'], page: 2 },
-    { albumIds: ['album'], personIds: ['b'], page: 1 },
+    { albumIds: ['album'], personIds: ['a'], page: 1, size: 250 },
+    { albumIds: ['album'], personIds: ['a'], page: 2, size: 250 },
+    { albumIds: ['album'], personIds: ['b'], page: 1, size: 250 },
   ])
   assert.deepEqual(photos.map((item) => item.id), ['one', 'two', 'three'])
   assert.equal(progress, 3)
@@ -127,9 +127,46 @@ test('photo search follows cursors and surfaces repeated cursors or request erro
       : { items: [{ id: 'one' }], nextCursor: 'next', nextPage: null }
   })
   assert.deepEqual(result.map((item) => item.id), ['one', 'two'])
-  assert.deepEqual(calls[1], { albumIds: [], personIds: ['a', 'b'], page: 1, cursor: 'next' })
+  assert.deepEqual(calls[1], { albumIds: [], personIds: ['a', 'b'], page: 1, size: 250, cursor: 'next' })
   await assert.rejects(searchPhotoPages(['a'], {}, async () => ({ items: [], nextCursor: 'repeat' })), /ungültige Fotoseite/)
   await assert.rejects(searchPhotoPages(['a'], {}, async () => { throw new Error('Verbindung fehlgeschlagen') }), /Verbindung fehlgeschlagen/)
+})
+
+test('transient failures retry smaller first pages but keep the same size for later pages', async () => {
+  const calls = []
+  const statuses = []
+  const transient = Object.assign(new Error('timeout'), { body: { retryable: true } })
+  const photos = await searchPhotoPages(['a'], {}, async (body) => {
+    calls.push(body)
+    if (calls.length === 1 || calls.length === 3) throw transient
+    return { items: [{ id: `page-${body.page}` }], nextPage: body.page === 1 ? 2 : null }
+  }, () => {}, { onStatus: (status) => statuses.push(status), wait: async () => {} })
+  assert.deepEqual(calls.map(({ page, size }) => [page, size]), [[1, 250], [1, 100], [2, 100], [2, 100]])
+  assert.deepEqual(photos.map((item) => item.id), ['page-1', 'page-2'])
+  assert.deepEqual(statuses.filter((status) => status.state === 'retry').map((status) => status.nextAttempt), [2, 2])
+})
+
+test('permanent errors are not retried and cancelling stops retry waits', async () => {
+  let calls = 0
+  const permanent = Object.assign(new Error('forbidden'), { status: 502, body: { error: 'HTTP 401' } })
+  await assert.rejects(searchPhotoPages(['a'], {}, async () => { calls++; throw permanent }, () => {}, { wait: async () => {} }), /forbidden/)
+  assert.equal(calls, 1)
+  const controller = new AbortController()
+  await assert.rejects(searchPhotoPages(['a'], {}, async () => {
+    calls++
+    throw Object.assign(new Error('timeout'), { body: { retryable: true } })
+  }, () => {}, { signal: controller.signal, onStatus: (status) => { if (status.state === 'retry') controller.abort() } }),
+  { name: 'AbortError' })
+  assert.equal(calls, 2)
+})
+
+test('retries are bounded and the final transient error is reported', async () => {
+  const sizes = []
+  await assert.rejects(searchPhotoPages(['a'], {}, async (body) => {
+    sizes.push(body.size)
+    throw Object.assign(new Error('Immich timeout'), { body: { retryable: true } })
+  }, () => {}, { wait: async () => {} }), /Immich timeout/)
+  assert.deepEqual(sizes, [250, 100, 50])
 })
 
 test('months without birthdays use family photos taken in that month and keep 10 extra suggestions', async () => {

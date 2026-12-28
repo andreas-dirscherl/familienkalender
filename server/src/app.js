@@ -20,9 +20,10 @@ const GROUPS = ['Familie', 'Weitere Familie', 'Freunde'];
 const EMPTY_CONFIG = { serverUrl: '', apiKey: '', groups: {}, albumIds: [] };
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryable = false) {
     super(message);
     this.status = status;
+    this.retryable = retryable;
   }
 }
 
@@ -262,29 +263,36 @@ function createDrafts(dataDir) {
 async function request(config, endpoint, options = {}) {
   if (!config.serverUrl || !config.apiKey) throw new HttpError(400, 'Immich is not configured');
   const serverUrl = validateUrl(config.serverUrl);
+  const timeout = endpoint === '/search/metadata' ? 45000 : 30000;
   let response;
   try {
     response = await fetch(`${serverUrl}/api${endpoint}`, {
       ...options,
       headers: { 'x-api-key': config.apiKey, ...options.headers },
       redirect: 'manual',
-      signal: AbortSignal.timeout(30000),
+      signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     });
   } catch (error) {
     throw new HttpError(502, error.name === 'TimeoutError'
       ? 'Immich hat nicht rechtzeitig geantwortet. Bitte Verbindung und Serverauslastung prüfen.'
-      : 'Immich ist nicht erreichbar. Bitte die Verbindung prüfen.');
+      : 'Immich ist nicht erreichbar. Bitte die Verbindung prüfen.', !options.signal?.aborted);
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    throw new HttpError(502, `Immich hat die Anfrage abgelehnt (HTTP ${response.status}). Bitte Zugang und Berechtigungen prüfen.`);
+    throw new HttpError(502, `Immich hat die Anfrage abgelehnt (HTTP ${response.status}). Bitte Zugang und Berechtigungen prüfen.`,
+      [408, 500, 502, 503, 504].includes(response.status));
   }
   return response;
 }
 
 async function jsonRequest(config, endpoint, options) {
   const response = await request(config, endpoint, options);
-  try { return await response.json(); } catch { throw new HttpError(502, 'Invalid response from Immich'); }
+  try { return await response.json(); } catch (error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError' || error instanceof TypeError) {
+      throw new HttpError(502, 'Die Antwort von Immich wurde unterbrochen oder dauerte zu lange.', !options?.signal?.aborted);
+    }
+    throw new HttpError(502, 'Invalid response from Immich');
+  }
 }
 
 function requireId(id) {
@@ -504,11 +512,11 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     }));
   });
 
-  async function searchPage(config, personIds, albumIds, page, cursor) {
-    const body = { size: 1000, type: 'IMAGE', withExif: true, withPeople: true, ...(personIds.length && { personIds }),
+  async function searchPage(config, personIds, albumIds, page, cursor, size = 1000, signal) {
+    const body = { size, type: 'IMAGE', withExif: true, withPeople: true, ...(personIds.length && { personIds }),
       ...(albumIds.length && { albumIds }), ...(cursor ? { cursor } : { page }) };
     const result = await jsonRequest(config, '/search/metadata', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(signal && { signal }),
     });
     if (!Array.isArray(result?.assets?.items) || result.assets.items.some(asset => !asset || typeof asset.id !== 'string')) {
       throw new HttpError(502, 'Invalid response from Immich');
@@ -568,12 +576,19 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     if (!personIds.length && !albumIds.length) throw new HttpError(400, 'Select at least one person or album');
     const page = req.body?.page ?? 1;
     const cursor = req.body?.cursor;
+    const size = req.body?.size ?? 1000;
     if (!Number.isSafeInteger(page) || page < 1 || page > 1000 ||
+        !Number.isSafeInteger(size) || size < 25 || size > 1000 ||
         (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 2048))) {
       throw new HttpError(400, 'Invalid pagination');
     }
-    const result = await searchPage(await store.read(), personIds, albumIds, page, cursor);
-    res.json({ ...result, items: result.items.map(slimAsset) });
+    const controller = new AbortController();
+    const onClose = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', onClose);
+    try {
+      const result = await searchPage(await store.read(), personIds, albumIds, page, cursor, size, controller.signal);
+      res.json({ ...result, items: result.items.map(slimAsset) });
+    } finally { res.off('close', onClose); }
   });
 
   // matchAny returns photos showing at least one of the people (Immich itself requires all of them);
@@ -651,7 +666,8 @@ export function createApp({ dataDir = process.env.DATA_DIR || '/app/data', distD
     const status = err instanceof HttpError ? err.status : err.type === 'entity.parse.failed' ? 400 :
       err.type === 'entity.too.large' ? 413 : 500;
     res.status(status).json({ error: err instanceof HttpError ? err.message :
-      status === 400 ? 'Invalid JSON' : status === 413 ? 'Request too large' : 'Internal server error' });
+      status === 400 ? 'Invalid JSON' : status === 413 ? 'Request too large' : 'Internal server error',
+      ...(err instanceof HttpError && err.retryable && { retryable: true }) });
   });
   return app;
 }
