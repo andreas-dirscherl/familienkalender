@@ -19,6 +19,16 @@ export function coverFromMonths(months) {
   return first ? { selected: [...first.selected], positions: { ...first.positions } } : { selected: [], positions: {} }
 }
 
+export function fillPagePhotos(selected, candidates, count) {
+  const result = [...selected]
+  const ids = new Set(result.map((photo) => photo.id))
+  for (const photo of candidates) {
+    if (result.length >= count) break
+    if (!ids.has(photo.id)) { result.push(photo); ids.add(photo.id) }
+  }
+  return result
+}
+
 export function calendarDate(year, month, day) {
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }

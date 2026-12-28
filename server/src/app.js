@@ -159,6 +159,16 @@ function validatePositions(input) {
   return positions;
 }
 
+function validatePageDesign(design) {
+  if (!design || typeof design !== 'object' || Array.isArray(design) ||
+      !['classic', 'strip', 'stack', 'focus'].includes(design.photoLayout) ||
+      !['none', 'christmas', 'carnival', 'easter', 'wedding'].includes(design.decoration) ||
+      !Number.isInteger(design.photoCount) || design.photoCount < 1 || design.photoCount > 4) {
+    throw new HttpError(400, 'Invalid page design');
+  }
+  return { photoLayout: design.photoLayout, decoration: design.decoration, photoCount: design.photoCount };
+}
+
 function validateDraft(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Invalid draft');
   const { options, people, months } = body;
@@ -207,7 +217,8 @@ function validateDraft(body) {
       if (!body.cover || typeof body.cover !== 'object' || Array.isArray(body.cover)) throw new HttpError(400, 'Invalid cover');
       const selected = validateIds(body.cover.selected, 'cover photos');
       if (selected.length > 4) throw new HttpError(400, 'Invalid cover');
-      return { selected, positions: validatePositions(body.cover.positions) };
+      return { selected, positions: validatePositions(body.cover.positions),
+        ...(body.cover.design !== undefined && { design: validatePageDesign(body.cover.design) }) };
     })() }),
     people: people.map(person => {
       if (!person || !UUID.test(person.id) || typeof person.name !== 'string' || person.name.length > 200 ||
@@ -220,7 +231,7 @@ function validateDraft(body) {
       const suggestions = validateIds(month.suggestions, 'suggested photos');
       const positions = validatePositions(month.positions);
       if (selected.length > 4 || suggestions.length > 80) throw new HttpError(400, 'Invalid months');
-      return { selected, suggestions, positions };
+      return { selected, suggestions, positions, ...(month.design !== undefined && { design: validatePageDesign(month.design) }) };
     }),
   };
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, EXTRA_PHOTOS, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, schoolBreakFor, searchPhotoPages } from './calendar.js'
+import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, EXTRA_PHOTOS, fillPagePhotos, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, schoolBreakFor, searchPhotoPages } from './calendar.js'
 import { api } from './api.js'
 import { AuthGate, AccountDialog } from './Auth.jsx'
 import './App.css'
@@ -10,6 +10,9 @@ const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'A
 const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So']
 const GROUPS = ['Familie', 'Weitere Familie', 'Freunde']
 const initialOptions = { year: new Date().getFullYear() + 1, format: 'A4', orientation: 'portrait', cover: true, count: 3, layout: 'classic', color: 'sage', fontSize: 'normal', showPublicHolidays: false, showSchoolHolidays: false, includeAssumption: false, includeAugsburg: false }
+const PHOTO_LAYOUTS = [['classic', 'Klassisch'], ['strip', 'Nebeneinander'], ['stack', 'Übereinander'], ['focus', 'Blickfang']]
+const emptyPageDesigns = () => ({ cover: null, months: Array(12).fill(null) })
+const pageDesignFor = (design, count) => design || { photoLayout: 'classic', decoration: 'none', photoCount: Number(count) }
 
 function newEventId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -58,7 +61,18 @@ function CalendarIllustration() {
   </svg>
 }
 
-function CalendarPage({ month, options, people, photos, positions, events = [], holidays, schoolPeriods, cover = false, onDropPhoto, editing, onSelectPhoto, onPositionChange }) {
+function PageDecoration({ type }) {
+  if (type === 'none') return null
+  const drawings = {
+    christmas: <><path d="m24 3 1.4 3 3.3.4-2.4 2.3.6 3.3-2.9-1.6-2.9 1.6.6-3.3-2.4-2.3 3.3-.4L24 3ZM24 14l-8 9h3l-6 7h3l-5 7h26l-5-7h3l-6-7h3l-8-9ZM21 37v5h6v-5M18 42h12" /><path d="M18 30c4 2 8 2 12 0" /><circle cx="24" cy="21" r="1" fill="currentColor" stroke="none" /></>,
+    carnival: <><path d="M8 22c5-5 10-6 16-2 6-4 11-3 16 2-1 10-7 14-16 9C15 36 9 32 8 22Z" /><path d="M12 25c2-2 5-2 7 0-2 2-5 2-7 0Zm17 0c2-2 5-2 7 0-2 2-5 2-7 0ZM24 20v11M10 13l-2-3m29 3 3-3M22 11V7M5 38l4-2m33 2-4-2" /><circle cx="16" cy="13" r="1" /><circle cx="34" cy="37" r="1" /></>,
+    easter: <><path d="M31 13c-5 0-10 10-10 16a10 10 0 0 0 20 0c0-6-5-16-10-16ZM22 27c5 2 10 2 18 0M9 39c0-10 4-17 10-22m-8 17c-4-2-5-5-5-8 4 0 7 2 8 5m1-5c0-4 2-7 6-8 1 4-1 7-5 9" /><circle cx="9" cy="14" r="3" /><path d="M9 8v3m0 6v3m-6-6h3m6 0h3" /></>,
+    wedding: <><circle cx="19" cy="26" r="9" /><circle cx="29" cy="26" r="9" /><path d="M9 11c3 0 5 2 6 5-4 0-6-2-6-5Zm30 0c-3 0-5 2-6 5 4 0 6-2 6-5ZM24 7v5m-4-3 4 3 4-3M7 39c5-3 8-3 12-2m22 2c-5-3-8-3-12-2" /></>,
+  }
+  return <svg className="page-decoration" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{drawings[type]}</svg>
+}
+
+function CalendarPage({ month, options, design, people, photos, positions, events = [], holidays, schoolPeriods, cover = false, onDropPhoto, editing, onSelectPhoto, onPositionChange }) {
   const pageWidth = options.format === 'A4' ? (options.orientation === 'portrait' ? 210 : 297) : (options.orientation === 'portrait' ? 148 : 210)
   const days = new Date(options.year, month + 1, 0).getDate()
   const firstDay = (new Date(options.year, month, 1).getDay() + 6) % 7
@@ -79,11 +93,11 @@ function CalendarPage({ month, options, people, photos, positions, events = [], 
 
   return <article className={`calendar-page format-${options.format.toLowerCase()} orientation-${options.orientation} layout-${options.layout} color-${options.color} font-${options.fontSize} ${options.showPublicHolidays || options.showSchoolHolidays ? 'has-dates' : ''} ${cover ? 'cover-page' : ''}`} style={{ '--preview-page-padding': `${1000 / pageWidth}%` }}>
     {cover ? <>
-      <div className="cover-title"><span>UNSERE ERINNERUNGEN</span><h1>{options.year}</h1><p>Ein Jahr voller besonderer Momente</p></div>
-      <PhotoGrid photos={photos} positions={positions} onDropPhoto={onDropPhoto} editing={editing} onSelectPhoto={onSelectPhoto} onPositionChange={onPositionChange} />
+      <div className={`cover-title ${design.decoration !== 'none' ? 'with-decoration' : ''}`}><PageDecoration type={design.decoration} /><span>UNSERE ERINNERUNGEN</span><h1>{options.year}</h1><p>Ein Jahr voller besonderer Momente</p></div>
+      <PhotoGrid photos={photos} layout={design.photoLayout} positions={positions} onDropPhoto={onDropPhoto} editing={editing} onSelectPhoto={onSelectPhoto} onPositionChange={onPositionChange} />
     </> : <>
-      <div className="page-heading"><div><span>UNSERE ERINNERUNGEN</span><h1>{MONTHS[month]}</h1></div><div className="page-info">{schoolPeriods && <span className="school-legend">Schulfrei</span>}<strong>{options.year}</strong></div></div>
-      <PhotoGrid photos={photos} positions={positions} onDropPhoto={onDropPhoto} editing={editing} onSelectPhoto={onSelectPhoto} onPositionChange={onPositionChange} />
+      <div className="page-heading"><div><span>UNSERE ERINNERUNGEN</span><h1>{MONTHS[month]}</h1></div><div className="page-info">{schoolPeriods && <span className="school-legend">Schulfrei</span>}<PageDecoration type={design.decoration} /><strong>{options.year}</strong></div></div>
+      <PhotoGrid photos={photos} layout={design.photoLayout} positions={positions} onDropPhoto={onDropPhoto} editing={editing} onSelectPhoto={onSelectPhoto} onPositionChange={onPositionChange} />
       <div className="calendar-grid" style={{ '--weeks': cells.length / 7 }}>
         {WEEKDAYS.map((day) => <div className="weekday" key={day}>{day}</div>)}
         {cells.map((day, index) => {
@@ -172,7 +186,7 @@ function EventsEditor({ events, people, onChange }) {
   </section>
 }
 
-function PhotoGrid({ photos = [], positions = {}, onDropPhoto, editing, onSelectPhoto, onPositionChange }) {
+function PhotoGrid({ photos = [], layout, positions = {}, onDropPhoto, editing, onSelectPhoto, onPositionChange }) {
   const [over, setOver] = useState(null)
   const drag = useRef(null)
   // Photos from the suggestion list can be dropped on a photo (replace) or on the page itself (add).
@@ -228,7 +242,7 @@ function PhotoGrid({ photos = [], positions = {}, onDropPhoto, editing, onSelect
     const current = { x: positions[photo.id]?.x ?? 50, y: positions[photo.id]?.y ?? 50 }
     onPositionChange(photo.id, { x: Math.max(0, Math.min(100, current.x + direction[0])), y: Math.max(0, Math.min(100, current.y + direction[1])) })
   }
-  return <div className={`photo-grid photo-count-${photos.length} ${over === photos.length ? 'drop-over' : ''}`} {...droppable(photos.length)}>
+  return <div className={`photo-grid photo-layout-${layout} photo-count-${photos.length} ${over === photos.length ? 'drop-over' : ''}`} {...droppable(photos.length)}>
     {photos.length ? photos.map((photo, index) => {
       const { x = 50, y = 50, zoom = 1 } = positions[photo.id] || {}
       return <div key={photo.id} className={`photo-slot ${over === index ? 'drop-over' : ''} ${onSelectPhoto ? 'photo-editable' : ''} ${editing === index ? 'photo-selected' : ''}`} {...droppable(index)} {...(onSelectPhoto ? {
@@ -421,6 +435,7 @@ function CalendarApp({ session, signOut }) {
   const [selected, setSelected] = useState(emptyMonths)
   const [positions, setPositions] = useState({})
   const [coverPhotos, setCoverPhotos] = useState({ selected: [], positions: {} })
+  const [pageDesigns, setPageDesigns] = useState(emptyPageDesigns)
   const [editing, setEditing] = useState(null)
   const [events, setEvents] = useState([])
   useEffect(() => () => generationController.current?.abort(), [])
@@ -560,12 +575,13 @@ function CalendarApp({ session, signOut }) {
       events: draftEvents,
       options: { year: options.year, format: options.format, orientation: options.orientation, cover: options.cover, count: Number(options.count), layout: options.layout, color: options.color, fontSize: options.fontSize, showPublicHolidays: options.showPublicHolidays, showSchoolHolidays: options.showSchoolHolidays, includeAssumption: options.includeAssumption, includeAugsburg: options.includeAugsburg },
       ...(options.showSchoolHolidays && schoolCalendar?.year === options.year ? { schoolCalendar } : {}),
-      cover: { selected: draftCover.selected.map((photo) => photo.id), positions: draftCover.positions },
+      cover: { selected: draftCover.selected.map((photo) => photo.id), positions: draftCover.positions, ...(pageDesigns.cover && { design: pageDesigns.cover }) },
       people: draftPeopleList.map(({ id, name: personName, birthDate }) => ({ id, name: personName, birthDate: birthDate.slice(0, 10) })),
       months: draftSelected.map((items, index) => ({
         selected: items.map((photo) => photo.id),
         suggestions: draftSuggestions[index].map((photo) => photo.id),
         positions: draftPositions[index] || {},
+        ...(pageDesigns.months[index] && { design: pageDesigns.months[index] }),
       })),
     })
   }
@@ -607,6 +623,9 @@ function CalendarApp({ session, signOut }) {
       setPositions(Object.fromEntries(draft.months.map((entry, index) => [index, entry.positions])))
       const cover = draft.cover || coverFromMonths(draft.months)
       setCoverPhotos({ selected: cover.selected.map((id) => ({ id })), positions: cover.positions })
+      const legacyDesign = (entry) => entry.design || (entry.selected.length > draft.options.count
+        ? { ...pageDesignFor(null, draft.options.count), photoCount: entry.selected.length } : null)
+      setPageDesigns({ cover: legacyDesign(cover), months: draft.months.map(legacyDesign) })
       setEvents(draft.events || [])
       setDraftId(draft.id)
       setDraftName(draft.name)
@@ -621,6 +640,7 @@ function CalendarApp({ session, signOut }) {
     setDraftId(null); setDraftName(''); setDraftPeople(null); setDraftState('')
     setSelected(emptyMonths()); setSuggestions(emptyMonths()); setPositions({})
     setCoverPhotos({ selected: [], positions: {} })
+    setPageDesigns(emptyPageDesigns())
     setEvents([])
     setGenerated(false); setEditing(null); setMonth(0); setStep(1)
   }
@@ -709,8 +729,9 @@ function CalendarApp({ session, signOut }) {
       }
       await Promise.all([worker(), worker(), worker()])
       controller.signal.throwIfAborted()
-      const chosen = results.map((items) => items.slice(0, Number(options.count)))
-      const nextCover = { selected: [...(chosen.find((items) => items.length) || [])], positions: {} }
+      const chosen = results.map((items, index) => items.slice(0, pageDesignFor(pageDesigns.months[index], options.count).photoCount))
+      const initialCover = [...(chosen.find((items) => items.length) || [])]
+      const nextCover = { selected: pageDesigns.cover ? fillPagePhotos(initialCover, results.flat(), pageDesigns.cover.photoCount) : initialCover, positions: {} }
       const nextEvents = events.map((event) => ({ ...event, photoId: eventPhotos.get(event.id) || null }))
       const missing = nextEvents.filter((event) => event.personIds.length && !event.photoId && birthday({ birthDate: event.date })?.year <= options.year && (event.annual || birthday({ birthDate: event.date })?.year === options.year))
       const unplaced = nextEvents.filter((event) => event.photoId && !chosen[birthday({ birthDate: event.date }).month].some((photo) => photo.id === event.photoId))
@@ -745,7 +766,7 @@ function CalendarApp({ session, signOut }) {
     touch()
   }
   function addPhoto(photo) {
-    if (photos.length >= options.count) return setNotice('Der Kalender ist voll. Ziehe das Foto auf das Bild, das ersetzt werden soll.')
+    if (photos.length >= activeDesign.photoCount) return setNotice('Die Seite ist voll. Ziehe das Foto auf das Bild, das ersetzt werden soll.')
     if (month === -1) setCoverPhotos((current) => ({ ...current, selected: current.selected.some((item) => item.id === photo.id) ? current.selected : [...current.selected, photo] }))
     else setSelected((current) => current.map((items, m) => m === month && !items.some((item) => item.id === photo.id) ? [...items, photo] : items))
     touch()
@@ -761,19 +782,34 @@ function CalendarApp({ session, signOut }) {
     else addPhoto(photo)
   }
   function shufflePhoto(index) {
-    const choices = photoPool.filter((photo) => !photos.some((item) => item.id === photo.id))
+    const choices = photoPool.filter((photo) => !allPhotos.some((item) => item.id === photo.id))
     if (choices.length) choosePhoto(index, choices[Math.floor(Math.random() * choices.length)])
     else setNotice('Keine weiteren passenden Fotos für diesen Monat gefunden.')
   }
-  const photos = month === -1 ? coverPhotos.selected : selected[month] || []
+  const activeDesign = pageDesignFor(month === -1 ? pageDesigns.cover : pageDesigns.months[month], options.count)
+  const allPhotos = month === -1 ? coverPhotos.selected : selected[month] || []
+  const photos = allPhotos.slice(0, activeDesign.photoCount)
   const activePositions = month === -1 ? coverPhotos.positions : positions[month] || {}
   const photoPool = month === -1 ? [...new Map([...selected.flat(), ...suggestions.flat()].map((photo) => [photo.id, photo])).values()] : suggestions[month] || []
-  const candidates = photoPool.filter((photo) => !photos.some((item) => item.id === photo.id)).slice(0, EXTRA_PHOTOS)
+  const candidates = photoPool.filter((photo) => !allPhotos.some((item) => item.id === photo.id)).slice(0, EXTRA_PHOTOS)
   const selectedPhoto = editing === null ? null : photos[editing]
   const pages = options.cover ? [-1, ...MONTHS.map((_, index) => index)] : MONTHS.map((_, index) => index)
   const pageName = month === -1 ? 'Deckblatt' : MONTHS[month]
   function changePage(next) { setMonth(next); setEditing(null) }
   function changeDesign(key, value) { setOptions((current) => ({ ...current, [key]: value })); touch() }
+  function changePageDesign(key, value) {
+    const design = { ...activeDesign, [key]: value }
+    setPageDesigns((current) => month === -1
+      ? { ...current, cover: design }
+      : { ...current, months: current.months.map((item, index) => index === month ? design : item) })
+    if (key === 'photoCount') {
+      const expanded = fillPagePhotos(allPhotos, photoPool, value)
+      if (month === -1) setCoverPhotos((current) => ({ ...current, selected: expanded }))
+      else setSelected((current) => current.map((items, index) => index === month ? expanded : items))
+      if (editing !== null && editing >= value) setEditing(null)
+    }
+    touch()
+  }
   const nav = ['Start', 'Personen & Alben', 'Kalender', 'Vorschau']
 
   return <div className="app">
@@ -826,18 +862,26 @@ function CalendarApp({ session, signOut }) {
             <label>Schriftgröße<select value={options.fontSize} onChange={(event) => changeDesign('fontSize', event.target.value)}><option value="normal">Normal</option><option value="large">Größer</option></select></label>
           </div>
           <div className="preview-toolbar"><button className="secondary" aria-label="Vorherige Seite" onClick={() => changePage(pages[(pages.indexOf(month) + pages.length - 1) % pages.length])}><Icon name="left" /></button><label className="page-selector">Seite<select aria-label="Kalenderseite" value={month} onChange={(event) => changePage(Number(event.target.value))}>{options.cover && <option value={-1}>Deckblatt</option>}{MONTHS.map((name, index) => <option key={name} value={index}>{name}</option>)}</select></label><button className="secondary" aria-label="Nächste Seite" onClick={() => changePage(pages[(pages.indexOf(month) + 1) % pages.length])}><Icon name="right" /></button></div>
+          <section className="card page-design">
+            <div className="page-design-heading"><div><h2>Seitenvorlage: {pageName}</h2><p>Diese Einstellungen gelten nur für diese Seite.</p></div>
+              <label>Fotos auf dieser Seite<select value={activeDesign.photoCount} onChange={(event) => changePageDesign('photoCount', Number(event.target.value))}>{[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count}</option>)}</select></label>
+              <label>Gestaltungselement<select value={activeDesign.decoration} onChange={(event) => changePageDesign('decoration', event.target.value)}><option value="none">Keines</option><option value="christmas">Weihnachten</option><option value="carnival">Fasching</option><option value="easter">Ostern</option><option value="wedding">Hochzeitstag</option></select></label>
+            </div>
+            <div className="layout-choices" role="group" aria-label={`Fotoanordnung für ${pageName}`}>{PHOTO_LAYOUTS.map(([id, label]) => <button type="button" className="layout-choice" aria-pressed={activeDesign.photoLayout === id} onClick={() => changePageDesign('photoLayout', id)} key={id}><span className={`layout-swatch photo-layout-${id} photo-count-${activeDesign.photoCount}`} aria-hidden="true">{Array.from({ length: activeDesign.photoCount }, (_, index) => <span key={index} />)}</span><span>{label}</span></button>)}</div>
+            <p className="page-design-hint">{activeDesign.photoCount === 1 ? 'Mit mehreren Fotos werden die unterschiedlichen Anordnungen sichtbar. ' : ''}{photos.length < activeDesign.photoCount ? `${photos.length} von ${activeDesign.photoCount} Fotos verfügbar. ` : ''}Ausgeblendete Fotos und ihre Ausschnitte bleiben erhalten.</p>
+          </section>
           <p className="photo-move-help" id="photo-move-help">Foto im Kalender auswählen und verschieben. Mit der Tastatur: Foto auswählen und Pfeiltasten nutzen.</p>
-          <div className={`preview-layout ${options.orientation}`}><div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage cover={month === -1} month={month === -1 ? 0 : month} options={options} people={calendarPeople} events={events} holidays={holidays} schoolPeriods={schoolPeriods} photos={photos} positions={activePositions} onDropPhoto={dropPhoto} editing={editing} onSelectPhoto={setEditing} onPositionChange={updatePhotoPosition} /></div>
+          <div className={`preview-layout ${options.orientation}`}><div className={`preview-wrap ${options.format.toLowerCase()} ${options.orientation}`}><CalendarPage cover={month === -1} month={month === -1 ? 0 : month} options={options} design={activeDesign} people={calendarPeople} events={events} holidays={holidays} schoolPeriods={schoolPeriods} photos={photos} positions={activePositions} onDropPhoto={dropPhoto} editing={editing} onSelectPhoto={setEditing} onPositionChange={updatePhotoPosition} /></div>
             <div className="card candidates">{selectedPhoto && <div className="crop-controls"><h2>Foto {editing + 1} ausrichten</h2><p>Verschiebe das Foto direkt im Kalender oder nutze die Pfeile.</p><div className="crop-buttons" role="group" aria-label="Foto verschieben"><button className="secondary" onClick={() => nudgePhoto(-5, 0)} aria-label="Foto nach links verschieben"><Icon name="left" /></button><button className="secondary" onClick={() => nudgePhoto(0, -5)} aria-label="Foto nach oben verschieben"><span className="crop-up"><Icon name="right" /></span></button><button className="secondary" onClick={() => nudgePhoto(0, 5)} aria-label="Foto nach unten verschieben"><span className="crop-down"><Icon name="right" /></span></button><button className="secondary" onClick={() => nudgePhoto(5, 0)} aria-label="Foto nach rechts verschieben"><Icon name="right" /></button><button className="secondary" onClick={() => updatePhotoPosition(selectedPhoto.id, { x: 50, y: 50 })}>Zentrieren</button></div>
               <div className="zoom-control"><label htmlFor="photo-zoom">Vergrößerung</label><span aria-hidden="true">{Math.round((activePositions[selectedPhoto.id]?.zoom ?? 1) * 100)} %</span><input id="photo-zoom" type="range" min="1" max="3" step="0.1" value={activePositions[selectedPhoto.id]?.zoom ?? 1} aria-valuetext={`${Math.round((activePositions[selectedPhoto.id]?.zoom ?? 1) * 100)} Prozent`} onChange={(event) => updatePhotoPosition(selectedPhoto.id, { zoom: Number(event.target.value) })} /></div>
               <button className="secondary" onClick={() => updatePhotoPosition(selectedPhoto.id, { x: 50, y: 50, zoom: 1 })}>Ausschnitt zurücksetzen</button>
-            </div>}<h2>Weitere Fotos für {pageName} <span className="count">{candidates.length}</span></h2><p>Ziehe ein Foto auf ein Bild im Kalender, um es zu ersetzen{photos.length < options.count ? ' oder auf die Seite, um es hinzuzufügen' : ''}. Ein Klick ersetzt das ausgewählte Foto.</p>
+            </div>}<h2>Weitere Fotos für {pageName} <span className="count">{candidates.length}</span></h2><p>Ziehe ein Foto auf ein Bild im Kalender, um es zu ersetzen{photos.length < activeDesign.photoCount ? ' oder auf die Seite, um es hinzuzufügen' : ''}. Ein Klick ersetzt das ausgewählte Foto.</p>
               <div className="suggestions">{candidates.map((photo) => <div className="candidate" role="button" tabIndex={0} key={photo.id} draggable onDragStart={(event) => { event.dataTransfer.setData(PHOTO_DRAG, photo.id); event.dataTransfer.effectAllowed = 'copy' }} onClick={() => pickCandidate(photo)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pickCandidate(photo) } }} aria-label="Dieses Foto verwenden"><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} loading="lazy" draggable={false} alt="" /></div>)}{!candidates.length && <p>Keine weiteren Fotos für diesen Monat gefunden.</p>}</div></div></div>
           <div className="card"><h2>Fotos bearbeiten</h2><p>Wähle ein Foto aus, um den Bildausschnitt anzupassen oder es auszutauschen.</p><div className="photo-editor">{photos.map((photo, index) => <div className="edit-photo" key={photo.id}><button onClick={() => setEditing(index)} aria-label={`Foto ${index + 1} bearbeiten`} aria-pressed={editing === index}><img src={`/api/assets/${encodeURIComponent(photo.id)}/thumbnail`} alt="" /></button><button className="secondary" onClick={() => shufflePhoto(index)}><Icon name="refresh" /> Würfeln</button></div>)}{!photos.length && <p>Keine passenden Fotos gefunden. Prüfe Geburtstage, Familien-Zuordnung und Album-Auswahl.</p>}</div>
           </div><div className="bottom-actions"><button className="secondary" onClick={() => setStep(2)}>Kalender ändern</button><span className="hint">Im Druckdialog „Als PDF speichern“ wählen. Kopf- und Fußzeilen deaktivieren.</span></div></>}
       </motion.section></AnimatePresence>
     </main>
-    <div className="print-only"><style>{`@page { size: ${options.format} ${options.orientation}; margin: 0; } @media print { .calendar-page { width: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 210 : 297) : (options.orientation === 'portrait' ? 148 : 210)}mm; height: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 297 : 210) : (options.orientation === 'portrait' ? 210 : 148)}mm; } }`}</style>{options.cover && <CalendarPage cover month={0} options={options} people={calendarPeople} photos={coverPhotos.selected} positions={coverPhotos.positions} />}{MONTHS.map((_, index) => <CalendarPage key={index} month={index} options={options} people={calendarPeople} events={events} holidays={holidays} schoolPeriods={schoolPeriods} photos={selected[index]} positions={positions[index]} />)}</div>
+    <div className="print-only"><style>{`@page { size: ${options.format} ${options.orientation}; margin: 0; } @media print { .calendar-page { width: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 210 : 297) : (options.orientation === 'portrait' ? 148 : 210)}mm; height: ${options.format === 'A4' ? (options.orientation === 'portrait' ? 297 : 210) : (options.orientation === 'portrait' ? 210 : 148)}mm; } }`}</style>{options.cover && <CalendarPage cover month={0} options={options} design={pageDesignFor(pageDesigns.cover, options.count)} people={calendarPeople} photos={coverPhotos.selected.slice(0, pageDesignFor(pageDesigns.cover, options.count).photoCount)} positions={coverPhotos.positions} />}{MONTHS.map((_, index) => <CalendarPage key={index} month={index} options={options} design={pageDesignFor(pageDesigns.months[index], options.count)} people={calendarPeople} events={events} holidays={holidays} schoolPeriods={schoolPeriods} photos={selected[index].slice(0, pageDesignFor(pageDesigns.months[index], options.count).photoCount)} positions={positions[index]} />)}</div>
     {session.user.role === 'admin' && config && ((!config.configured && !setupDismissed) || settings) && <Settings config={config} onboarding={!config.configured} onClose={() => { setSettings(false); setSetupDismissed(true) }} onSaved={async (value) => { applyConfig(value); setSettings(false); setGenerated(false); setStep(0); loadData() }} />}
     {account && <AccountDialog session={session} onClose={() => setAccount(false)} onSignOut={signOut} />}
   </div>

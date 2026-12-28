@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, rankAssets, schoolBreakFor, searchPhotoPages } from '../src/calendar.js'
+import { bavarianHolidays, birthday, birthdaysFor, calendarDate, coverFromMonths, eventsFor, fillPagePhotos, findEventPhoto, findMonthPhotos, loadFamilyPhotos, movePhotoPosition, rankAssets, schoolBreakFor, searchPhotoPages } from '../src/calendar.js'
 
 const person = { id: 'a', name: 'Max', birthDate: '2000-02-29T00:00:00Z' }
 const relative = { id: 'b', name: 'Anna' }
@@ -57,6 +57,15 @@ test('legacy cover uses the first nonempty month and retains its crop', () => {
   const months = [{ selected: [], positions: {} }, { selected: ['a'], positions: { a: { x: 20, y: 80 } } }]
   assert.deepEqual(coverFromMonths(months), { selected: ['a'], positions: { a: { x: 20, y: 80 } } })
   assert.deepEqual(coverFromMonths([]), { selected: [], positions: {} })
+})
+
+test('changing page photo count preserves hidden selections and fills from unique candidates', () => {
+  const selected = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  const candidates = [{ id: 'a' }, { id: 'd' }, { id: 'd' }, { id: 'e' }]
+  assert.deepEqual(fillPagePhotos(selected, candidates, 1), selected)
+  assert.deepEqual(fillPagePhotos(selected, candidates, 4).map((photo) => photo.id), ['a', 'b', 'c', 'd'])
+  assert.deepEqual(fillPagePhotos([], [{ id: 'd' }, { id: 'd' }], 4).map((photo) => photo.id), ['d'])
+  assert.deepEqual(selected.map((photo) => photo.id), ['a', 'b', 'c'])
 })
 
 test('birthdays use the calendar date and exclude years before birth', () => {
